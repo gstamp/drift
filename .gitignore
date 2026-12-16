@@ -7,3 +7,11 @@ AGENTS.md
 t3.json
 architecture.md
 skills-lock.json
+# Promo pipeline: dependencies, raw footage and intermediate renders
+promo/video/node_modules
+promo/video/out
+promo/video/public/footage
+promo/video/public/soundtrack.wav
+promo/music/soundtrack.wav
+promo/capture/__pycache__
+promo

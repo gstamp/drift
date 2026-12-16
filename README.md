@@ -2,14 +2,56 @@
 
 Drift is a file manager for Windows. It puts tabs and split panels in one window, so you can keep several folders open side by side and move files between them.
 
+https://github.com/user-attachments/assets/66b9eab9-b446-4507-adac-80f004085ffb
+
 ## Features
 
-- **Tabs and split panels.** Drag a tab to reorder it, drop it into another panel, or drop it near a panel edge to split the view. Each split panel has its own tab strip.
+### Tabs and split panels
+
+Drag a tab to reorder it, drop it into another panel, or drop it near a panel edge to split the view. Each split panel has its own tab strip.
+
+<img src="docs/media/split.webp" alt="Dragging a tab to the edge of the window splits the view into two panels" width="100%">
+
+### Previews
+
+Press Space to preview the selected file beside the list: photos, PDFs, source code, Markdown and plain text. Arrow keys move through the folder while the preview follows.
+
+<img src="docs/media/preview.webp" alt="Previewing photos, a PDF, a Markdown file and a CSV file" width="100%">
+
+### Git status and diffs
+
+Folders inside a Git repository show which files changed, and the preview has a Git Diff tab.
+
+<img src="docs/media/git.webp" alt="Opening a changed file and switching the preview to its Git diff" width="100%">
+
+### Search
+
+Search a folder and every subfolder under it as you type.
+
+<img src="docs/media/search.webp" alt="Typing tsx finds TypeScript files across all subfolders" width="100%">
+
+### Batch rename
+
+Select several files and press F2 to edit all their names at once. Insert an incremental number from the command palette, and check every new name before you apply it.
+
+<img src="docs/media/rename.webp" alt="Renaming 18 photos to Iceland-01 through Iceland-18 in one edit" width="100%">
+
+### Archives
+
+Browse zip files as read-only folders and preview what is inside without extracting them.
+
+<img src="docs/media/zip.webp" alt="Opening a zip file and previewing an image inside it" width="100%">
+
+### Colour schemes and the command palette
+
+Every command is in the command palette (Ctrl+Shift+P), including the colour schemes.
+
+<img src="docs/media/schemes.webp" alt="Switching between colour schemes from the command palette" width="100%">
+
+### And also
+
 - **Separate windows.** Drag a tab outside Drift to open it in a new window, or drop it onto another Drift window to dock it there. Hold Ctrl to copy instead of move. Press Esc before releasing to cancel.
 - **Sessions and saved layouts.** By default, Drift reopens your last tabs and panels. You can also save named layouts, load them from a picker, and choose what Drift opens at startup: the last session, a folder, or a saved layout.
-- **Previews, search, and Git.** Preview files, search within a folder, and see Git status and diffs for repositories.
-- **Batch rename.** Preview a rename across many files before it moves anything.
-- **Archives.** Browse zip files as read-only folders.
 - **Phones and cameras.** Browse portable devices that use MTP.
 - **Bookmarks.** Keep a list of folders you return to.
 - **Shell actions.** Right-click menus show the actions Windows offers for each file.
