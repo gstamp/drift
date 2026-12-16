@@ -183,7 +183,18 @@ impl Drift {
             // panel's directory is the only thing a result must still match.
             self.git.latest_requests.insert(panel_id, directory.clone());
             self.git.status_pending.insert(panel_id);
-            self.git.snapshots.remove(&panel_id);
+            // A refresh within the same project keeps the current status on
+            // screen until the new one replaces it, so the folder badges do
+            // not blink out while files change. A status for another project
+            // would be wrong for this folder, so that one goes now.
+            if self
+                .git
+                .snapshots
+                .get(&panel_id)
+                .is_some_and(|snapshot| !snapshot.contains(&directory))
+            {
+                self.git.snapshots.remove(&panel_id);
+            }
             requests.push(git::PanelRequest {
                 panel: panel_id,
                 directory,

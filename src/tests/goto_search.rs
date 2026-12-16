@@ -512,6 +512,102 @@ fn space_opens_preview_pane(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[gpui_kit::test]
+fn preview_find_row_focuses_filters_and_closes_with_escape(cx: &mut TestAppContext) {
+    let _cfgdir = isolated_config("preview-find");
+    let dir = fixture_dir("preview-find");
+    cx.update(init);
+    cx.update(|cx| Theme::change(ThemeMode::Light, None, cx));
+    let (window, view) = cx.update(|cx| {
+        let mut view_opt = None;
+        let window = cx
+            .open_window(WindowOptions::default(), |window, cx| {
+                let v = cx.new(|cx| {
+                    Drift::new_with(
+                        window,
+                        cx,
+                        crate::services::Services::real(crate::tests::test_config_store()),
+                    )
+                });
+                view_opt = Some(v.clone());
+                let handle = v.read(cx).chrome.focus_handle.clone();
+                window.focus(&handle, cx);
+                v
+            })
+            .unwrap();
+        (window.into(), view_opt.unwrap())
+    });
+    let dir2 = dir.to_path_buf();
+    cx.update(|cx| {
+        view.update(cx, |this, cx| {
+            let a = this.active;
+            this.backend
+                .read_dir(&dir2, crate::fs::ListingOptions::default());
+            this.panel_navigate_path(a, &dir2, cx)
+        })
+    });
+    let panel = PanelId::from(0);
+    cx.update_window(window, |_, window: &mut Window, cx: &mut App| {
+        window.render_frame(cx);
+        view.update(cx, |this, cx| {
+            let index = this
+                .panel_entries(panel)
+                .iter()
+                .position(|entry| entry.view.name.as_ref() == "a.txt")
+                .expect("fixture has a.txt");
+            this.set_panel_selection(panel, &[index], None);
+            this.panel_toggle_preview(panel, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            window.try_find("p0-inspector-find-close").is_none(),
+            "the find row starts closed"
+        );
+
+        window.click("p0-inspector-inspector.filter", cx);
+        window.render_frame(cx);
+        assert!(view.read(cx).inspector_state.filter_open.contains(&panel));
+        assert!(window.try_find("p0-inspector-find-close").is_some());
+
+        // Opening focuses the box, so typing goes straight into the query.
+        window.input("beta", cx);
+        let input = view.read(cx).inspector_state.filter_inputs[&panel].clone();
+        assert!(input.read(cx).focus_handle(cx).is_focused(window));
+    })
+    .unwrap();
+    // The input's change event reaches the subscriber once effects flush,
+    // which happens between window updates.
+    cx.update_window(window, |_, window: &mut Window, cx: &mut App| {
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx)
+                .inspector_state
+                .filters
+                .get(&panel)
+                .map(String::as_str),
+            Some("beta")
+        );
+
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!view.read(cx).inspector_state.filter_open.contains(&panel));
+        assert!(!view.read(cx).inspector_state.filters.contains_key(&panel));
+        assert!(
+            view.read(cx).panels[&panel].preview.is_some(),
+            "Escape closes only the find row, not the preview"
+        );
+
+        // The details card has its own close button.
+        assert!(view.read(cx).inspector_state.details);
+        window.click("p0-details-close", cx);
+        window.render_frame(cx);
+        assert!(!view.read(cx).inspector_state.details);
+        assert!(window.try_find("p0-details-close").is_none());
+    })
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn compact_paths_choose_deepest_recognized_strict_ancestor() {
     let paths: Vec<String> = [

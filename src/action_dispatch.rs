@@ -96,15 +96,8 @@ impl Drift {
                 cx.notify();
             }
             "inspector.filter" => {
-                if self.inspector_state.filter_open.remove(&active) {
-                    self.inspector_state.filters.remove(&active);
-                    if let Some(input) = self.inspector_state.filter_inputs.get(&active).cloned() {
-                        input.update(cx, |input, cx| input.set_value("", window, cx));
-                    }
-                } else {
-                    self.inspector_state.filter_open.insert(active);
-                }
-                cx.notify();
+                let open = !self.inspector_state.filter_open.contains(&active);
+                self.inspector_set_filter_open(active, open, window, cx);
             }
             "inspector.image-minimap" => {
                 self.inspector_state.minimap = !self.inspector_state.minimap;

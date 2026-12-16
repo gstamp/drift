@@ -1,4 +1,5 @@
 use super::*;
+use std::ops::Range;
 
 pub(super) fn preview_bitmap_el(
     id: PanelId,
@@ -49,39 +50,51 @@ fn preview_code_line_el(
     spans: &[syntax_highlight::TokenSpan],
     code_font_family: &str,
     whitespace: bool,
+    highlights: &[Range<usize>],
     palette: config::Resolved,
 ) -> StyledText {
-    let mut text = String::with_capacity(line.len());
-    let mut runs = Vec::with_capacity(spans.len().saturating_mul(2).saturating_add(1));
-    let mut cursor = 0;
+    let (mut text, offsets) = displayed_line(line, whitespace);
+    let highlight_bg = find_highlight_bg(palette);
 
+    // Colour segments in source coordinates: syntax spans, with the gaps
+    // between them in the plain text colour.
+    let mut segments: Vec<(Range<usize>, Rgba)> =
+        Vec::with_capacity(spans.len().saturating_mul(2).saturating_add(1));
+    let mut cursor = 0;
     for span in spans {
-        if cursor < span.range.start {
-            push_code_run(
-                &mut text,
-                &mut runs,
-                &line[cursor..span.range.start],
-                text_main(palette),
-                whitespace,
-            );
+        let start = span.range.start.max(cursor);
+        let end = span.range.end.min(line.len());
+        if end <= start {
+            continue;
         }
-        push_code_run(
-            &mut text,
-            &mut runs,
-            &line[span.range.clone()],
-            syntax_token_color(span.kind, palette),
-            whitespace,
-        );
-        cursor = span.range.end;
+        if cursor < start {
+            segments.push((cursor..start, text_main(palette)));
+        }
+        segments.push((start..end, syntax_token_color(span.kind, palette)));
+        cursor = end;
     }
     if cursor < line.len() {
-        push_code_run(
-            &mut text,
-            &mut runs,
-            &line[cursor..],
-            text_main(palette),
-            whitespace,
-        );
+        segments.push((cursor..line.len(), text_main(palette)));
+    }
+
+    // Each segment is cut again wherever a find match starts or ends, so a
+    // match keeps its syntax colour and gains the highlight behind it.
+    let mut runs = Vec::with_capacity(segments.len() + highlights.len() * 2);
+    for (range, color) in segments {
+        let mut at = range.start;
+        while at < range.end {
+            let (next, lit) = next_highlight_cut(at, range.end, highlights);
+            let len = offsets[next] - offsets[at];
+            if len > 0 {
+                runs.push(TextRun {
+                    len,
+                    color: color.into(),
+                    background_color: lit.then_some(highlight_bg),
+                    ..Default::default()
+                });
+            }
+            at = next;
+        }
     }
     if text.is_empty() {
         text.push(' ');
@@ -101,27 +114,77 @@ fn preview_code_line_el(
         )])
 }
 
-fn push_code_run(
-    text: &mut String,
-    runs: &mut Vec<TextRun>,
-    source: &str,
-    color: Rgba,
-    whitespace: bool,
-) {
-    if source.is_empty() {
-        return;
+/// The line as shown, with visible whitespace when that toggle is on, plus
+/// the shown byte offset of every source byte offset (`line.len() + 1`
+/// entries) so ranges in the source can be moved onto the shown text.
+fn displayed_line(line: &str, whitespace: bool) -> (String, Vec<usize>) {
+    let mut offsets = Vec::with_capacity(line.len() + 1);
+    if !whitespace {
+        offsets.extend(0..=line.len());
+        return (line.to_string(), offsets);
     }
-    let displayed = if whitespace {
-        std::borrow::Cow::Owned(source.replace(' ', "·").replace('\t', "→   "))
+    let mut text = String::with_capacity(line.len() + line.len() / 2);
+    for (index, ch) in line.char_indices() {
+        let shown_at = text.len();
+        offsets.extend(std::iter::repeat_n(shown_at, ch.len_utf8()));
+        debug_assert_eq!(offsets.len(), index + ch.len_utf8());
+        match ch {
+            ' ' => text.push('·'),
+            '\t' => text.push_str("→   "),
+            other => text.push(other),
+        }
+    }
+    offsets.push(text.len());
+    (text, offsets)
+}
+
+/// Where the run starting at `at` ends, and whether it lies inside a match.
+/// `highlights` are sorted and do not overlap.
+fn next_highlight_cut(at: usize, end: usize, highlights: &[Range<usize>]) -> (usize, bool) {
+    for highlight in highlights {
+        if highlight.start <= at && at < highlight.end {
+            return (highlight.end.min(end), true);
+        }
+        if highlight.start > at {
+            return (highlight.start.min(end), false);
+        }
+    }
+    (end, false)
+}
+
+/// Byte ranges of every case-insensitive occurrence of `needle` in `line`.
+/// `lower` is `line` lowercased and `needle` is already lowercase. When
+/// lowercasing changed the line's length the offsets no longer line up, so
+/// the line still matches but nothing is highlighted.
+fn find_match_ranges(line: &str, lower: &str, needle: &str) -> Vec<Range<usize>> {
+    if needle.is_empty() || lower.len() != line.len() {
+        return Vec::new();
+    }
+    let mut ranges = Vec::new();
+    let mut from = 0;
+    while let Some(position) = lower[from..].find(needle) {
+        let start = from + position;
+        let end = start + needle.len();
+        if line.is_char_boundary(start) && line.is_char_boundary(end) {
+            ranges.push(start..end);
+        }
+        from = end;
+    }
+    ranges
+}
+
+fn find_highlight_bg(palette: config::Resolved) -> Hsla {
+    if bg_main(palette).r > 0.5 {
+        rgb(0xffe08a).into()
     } else {
-        std::borrow::Cow::Borrowed(source)
-    };
-    runs.push(TextRun {
-        len: displayed.len(),
-        color: color.into(),
-        ..Default::default()
-    });
-    text.push_str(&displayed);
+        Rgba {
+            r: 0.85,
+            g: 0.62,
+            b: 0.12,
+            a: 0.45,
+        }
+        .into()
+    }
 }
 
 fn syntax_token_color(kind: syntax_highlight::TokenKind, palette: config::Resolved) -> Rgba {
@@ -168,8 +231,16 @@ pub(super) fn preview_document_el(
         .text
         .lines()
         .enumerate()
-        .filter(|(_, line)| filter.is_empty() || line.to_lowercase().contains(&filter))
-        .map(|(index, line)| {
+        .filter_map(|(index, line)| {
+            if filter.is_empty() {
+                return Some((index, line, Vec::new()));
+            }
+            let lower = line.to_lowercase();
+            lower
+                .contains(&filter)
+                .then(|| (index, line, find_match_ranges(line, &lower, &filter)))
+        })
+        .map(|(index, line, highlights)| {
             let syntax_spans = syntax_lines
                 .and_then(|lines| lines.get(index))
                 .map(Vec::as_slice)
@@ -206,15 +277,34 @@ pub(super) fn preview_document_el(
                             syntax_spans,
                             code_font_family,
                             whitespace,
+                            &highlights,
                             palette,
                         )),
                 )
                 .into_any_element()
             } else {
-                let shown_line = if whitespace {
-                    line.replace(' ', "·").replace('\t', "→   ")
+                let shown: AnyElement = if line.is_empty() {
+                    " ".into_any_element()
+                } else if highlights.is_empty() {
+                    if whitespace {
+                        line.replace(' ', "·").replace('\t', "→   ")
+                    } else {
+                        line.to_string()
+                    }
+                    .into_any_element()
                 } else {
-                    line.to_string()
+                    let (text, offsets) = displayed_line(line, whitespace);
+                    let style = HighlightStyle {
+                        background_color: Some(find_highlight_bg(palette)),
+                        ..Default::default()
+                    };
+                    StyledText::new(text)
+                        .with_highlights(
+                            highlights
+                                .iter()
+                                .map(|range| (offsets[range.start]..offsets[range.end], style)),
+                        )
+                        .into_any_element()
                 };
                 let mut row = div().flex().flex_row().items_start().gap_2().w_full();
                 if line_numbers {
@@ -238,19 +328,13 @@ pub(super) fn preview_document_el(
                             element.font_family(text_font_family.to_string())
                         })
                         .text_color(text_main(palette))
-                        .child(
-                            if line.is_empty() {
-                                " "
-                            } else {
-                                shown_line.as_str()
-                            }
-                            .to_string(),
-                        ),
+                        .child(shown),
                 )
                 .into_any_element()
             }
         })
         .collect();
+    let matched = rows.len();
 
     let content_el: AnyElement = if word_wrap {
         div()
@@ -270,11 +354,16 @@ pub(super) fn preview_document_el(
             .children(rows)
             .into_any_element()
     };
-    let label = if content.truncated {
+    let label = if !filter.is_empty() {
+        let total = content.text.lines().count();
+        let noun = if total == 1 { "line" } else { "lines" };
+        format!("{matched} of {total} {noun} match")
+    } else if content.truncated {
         format!("{} · limited preview", content.label)
     } else {
         content.label.clone()
     };
+    let no_matches = !filter.is_empty() && matched == 0;
 
     div()
         .flex()
@@ -287,9 +376,23 @@ pub(super) fn preview_document_el(
                 .px_1()
                 .pb_1()
                 .text_xs()
-                .text_color(text_faint(palette))
+                .text_color(if filter.is_empty() {
+                    text_faint(palette)
+                } else {
+                    accent(palette)
+                })
                 .child(label),
         )
+        .when(no_matches, |el| {
+            el.child(
+                div()
+                    .px_1()
+                    .py_4()
+                    .text_sm()
+                    .text_color(text_dim(palette))
+                    .child("No lines match."),
+            )
+        })
         .child(
             div()
                 .id(SharedString::from(format!("p{id}-preview-document-scroll")))
@@ -378,7 +481,7 @@ fn git_diff_line_rows(
                         .child(marker),
                 )
                 .child(div().flex_shrink_0().whitespace_nowrap().text_xs().child(
-                    preview_code_line_el(&text, &spans, code_font_family, false, palette),
+                    preview_code_line_el(&text, &spans, code_font_family, false, &[], palette),
                 ))
                 .into_any_element()
         })
@@ -536,4 +639,61 @@ pub(super) fn git_project_diff_file_el(
         }
     }
     card.into_any_element()
+}
+
+#[cfg(test)]
+mod find_highlight_tests {
+    use super::{displayed_line, find_match_ranges, next_highlight_cut};
+
+    fn ranges(line: &str, needle: &str) -> Vec<std::ops::Range<usize>> {
+        find_match_ranges(line, &line.to_lowercase(), needle)
+    }
+
+    #[test]
+    fn finds_every_match_case_insensitively() {
+        assert_eq!(
+            ranges("Serde serde SERDE", "serde"),
+            vec![0..5, 6..11, 12..17]
+        );
+        assert_eq!(
+            ranges("aaaa", "aa"),
+            vec![0..2, 2..4],
+            "matches do not overlap"
+        );
+        assert!(ranges("nothing here", "serde").is_empty());
+    }
+
+    #[test]
+    fn skips_highlighting_when_lowercasing_changes_length() {
+        // 'İ' lowercases to two chars, so source offsets would drift.
+        assert!(ranges("İstanbul serde", "serde").is_empty());
+    }
+
+    #[test]
+    fn whitespace_display_moves_ranges_onto_shown_text() {
+        let line = "a b\tserde";
+        let (shown, offsets) = displayed_line(line, true);
+        assert_eq!(shown, "a·b→   serde");
+        let range = ranges(line, "serde")[0].clone();
+        assert_eq!(&shown[offsets[range.start]..offsets[range.end]], "serde");
+
+        let (plain, offsets) = displayed_line(line, false);
+        assert_eq!(plain, line);
+        assert_eq!(offsets, (0..=line.len()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn cuts_runs_at_match_edges() {
+        let highlights = [2..4, 6..8];
+        assert_eq!(next_highlight_cut(0, 10, &highlights), (2, false));
+        assert_eq!(next_highlight_cut(2, 10, &highlights), (4, true));
+        assert_eq!(next_highlight_cut(3, 10, &highlights), (4, true));
+        assert_eq!(next_highlight_cut(4, 10, &highlights), (6, false));
+        assert_eq!(
+            next_highlight_cut(6, 7, &highlights),
+            (7, true),
+            "clamped to the segment"
+        );
+        assert_eq!(next_highlight_cut(8, 10, &highlights), (10, false));
+    }
 }

@@ -414,27 +414,110 @@ impl Drift {
             .and_then(|result| result.as_ref().ok())
             .is_some_and(|content| content.image.is_some());
 
-        let mut toolbar = overlay::popup_surface(format!("p{id}-inspector-toolbar"))
+        // The header is two rows. The title row says what is being previewed
+        // and holds navigation; the controls row holds the view switch and
+        // the toggles for the current kind of preview. Find gets its own
+        // full-width row so it is never squeezed off the end.
+        let (file_icon, file_icon_color) =
+            file_icon_for(f.view.name.as_ref(), f.is_folder, palette);
+        let layout = self
+            .panels
+            .get(&id)
+            .map_or_else(|| "auto".to_string(), |p| p.inspector_layout.clone());
+        let (layout_icon, layout_label, next_layout) = match layout.as_str() {
+            "right" => (IconName::Columns2, "Layout: right", "bottom"),
+            "bottom" => (IconName::Rows2, "Layout: below", "auto"),
+            _ => (IconName::LayoutGrid, "Layout: auto", "right"),
+        };
+
+        let title_row = div()
             .flex()
             .flex_row()
             .items_center()
-            .h(px(34.0))
-            .px_2()
             .gap_1()
-            .border_b_1()
-            .border_color(border_c(palette))
-            .rounded_t(px(CARD_RADIUS))
-            .bg(bg_main(palette))
+            .h(px(38.0))
+            .pl_3()
+            .pr_1()
             .child(
                 div()
-                    .id("preview-close")
-                    .size(px(26.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_md()
-                    .text_color(text_dim(palette))
-                    .cursor_pointer()
+                    .flex_shrink_0()
+                    .text_color(file_icon_color)
+                    .child(Icon::new(file_icon).small()),
+            )
+            .child(
+                div()
+                    .ml_1()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(text_main(palette))
+                    .child(f.view.name.clone()),
+            )
+            .child(
+                inspector_icon_button(
+                    format!("p{id}-preview-previous"),
+                    IconName::ChevronLeft,
+                    false,
+                    palette,
+                )
+                .when(self.settings.tooltips_enabled, |el| {
+                    tooltip::attach(el, self.chrome.tooltip_layer.clone(), |window, cx| {
+                        Tooltip::new("Previous item").build(window, cx)
+                    })
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.panel_move_selection(id, -1, Modifiers::default(), cx);
+                })),
+            )
+            .child(
+                inspector_icon_button(
+                    format!("p{id}-preview-next"),
+                    IconName::ChevronRight,
+                    false,
+                    palette,
+                )
+                .when(self.settings.tooltips_enabled, |el| {
+                    tooltip::attach(el, self.chrome.tooltip_layer.clone(), |window, cx| {
+                        Tooltip::new("Next item").build(window, cx)
+                    })
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.panel_move_selection(id, 1, Modifiers::default(), cx);
+                })),
+            )
+            .child(inspector_divider(palette))
+            .child(
+                inspector_icon_button(
+                    format!("p{id}-inspector-layout"),
+                    layout_icon,
+                    false,
+                    palette,
+                )
+                .when(true, |el| {
+                    self.info_tip(
+                        el,
+                        vec![
+                            format!("{layout_label}. Click to change."),
+                            "Auto puts the inspector to the right or below, whichever has room."
+                                .into(),
+                        ],
+                        vec![self.tooltip_command("Toggle Inspector Layout", "inspector.layout")],
+                        true,
+                    )
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(p) = this.panels.get_mut(&id) {
+                        p.inspector_layout = next_layout.into();
+                    }
+                    this.save_layout();
+                    cx.notify();
+                }))
+                .test_support(),
+            )
+            .child(
+                inspector_icon_button("preview-close", IconName::X, false, palette)
                     .when(true, |el| {
                         self.info_tip(
                             el,
@@ -443,7 +526,6 @@ impl Drift {
                             true,
                         )
                     })
-                    .hover(|style| style.bg(bg_hover(palette)).text_color(text_main(palette)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(panel) = this.panels.get_mut(&id) {
                             panel.preview = None;
@@ -451,94 +533,44 @@ impl Drift {
                         }
                         cx.notify();
                     }))
-                    .child(Icon::new(IconName::X).small())
                     .test_support(),
             );
 
-        for (layout, icon, description) in [
-            (
-                "auto",
-                IconName::LayoutGrid,
-                "Auto positions the inspector to the right or below based on available space.",
-            ),
-            (
-                "right",
-                IconName::Columns2,
-                "Forces the inspector to the right.",
-            ),
-            ("bottom", IconName::Rows2, "Forces the inspector below."),
-        ] {
-            let selected = self
-                .panels
-                .get(&id)
-                .is_some_and(|p| p.inspector_layout == layout);
-            toolbar = toolbar.child(
-                div()
-                    .id(SharedString::from(format!(
-                        "p{id}-inspector-layout-{layout}"
-                    )))
-                    .test_support()
-                    .size(px(26.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(if selected {
-                        bg_hover(palette)
-                    } else {
-                        bg_main(palette)
-                    })
-                    .hover(|s| s.bg(bg_hover(palette)))
-                    .when(true, |el| {
-                        self.info_tip(
-                            el,
-                            vec![description.into()],
-                            if layout == "auto" {
-                                Vec::new()
-                            } else {
-                                vec![self
-                                    .tooltip_command("Toggle Inspector Layout", "inspector.layout")]
-                            },
-                            true,
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(p) = this.panels.get_mut(&id) {
-                            p.inspector_layout = layout.into();
-                        }
-                        this.save_layout();
-                        cx.notify();
-                    }))
-                    .child(Icon::new(icon).small()),
-            );
-        }
-
+        // Preview and Git Diff are two views of the same item, so they read as
+        // one segmented switch rather than two loose labels.
+        let mut view_switch = div()
+            .flex()
+            .flex_row()
+            .flex_shrink_0()
+            .p(px(2.0))
+            .gap(px(2.0))
+            .rounded_md()
+            .bg(bg_hover(palette));
         for (label, is_diff) in [("Preview", false), ("Git Diff", true)] {
             let selected = git_diff_mode == is_diff;
-            toolbar = toolbar.child(
+            view_switch = view_switch.child(
                 div()
                     .id(SharedString::from(format!(
                         "p{id}-inspector-view-{}",
                         if is_diff { "git-diff" } else { "preview" }
                     )))
                     .test_support()
+                    .h(px(22.0))
                     .px_2()
-                    .py_1()
-                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .rounded(px(5.0))
                     .text_xs()
                     .cursor_pointer()
-                    .bg(if selected {
-                        bg_hover(palette)
-                    } else {
-                        bg_main(palette)
+                    .when(selected, |el| {
+                        el.bg(bg_main(palette))
+                            .shadow_sm()
+                            .text_color(text_main(palette))
                     })
-                    .text_color(if selected {
-                        accent(palette)
-                    } else {
-                        text_dim(palette)
+                    .when(!selected, |el| {
+                        el.text_color(text_dim(palette))
+                            .hover(|style| style.text_color(text_main(palette)))
                     })
-                    .hover(|style| style.bg(bg_hover(palette)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if is_diff {
                             this.git.diff_mode.insert(id);
@@ -551,325 +583,294 @@ impl Drift {
             );
         }
 
-        if is_image && !git_diff_mode {
-            toolbar = toolbar
-                .child(div().w(px(1.0)).h(px(18.0)).mx_1().bg(border_c(palette)))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("p{id}-preview-fit")))
-                        .size(px(26.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_md()
-                        .bg(if preview_fit {
-                            bg_hover(palette)
-                        } else {
-                            bg_main(palette)
-                        })
-                        .text_color(if preview_fit {
-                            accent(palette)
-                        } else {
-                            text_dim(palette)
-                        })
-                        .cursor_pointer()
-                        .when(self.settings.tooltips_enabled, |el| {
-                            tooltip::attach(el, self.chrome.tooltip_layer.clone(), |window, cx| {
-                                Tooltip::new("Fit image to pane").build(window, cx)
-                            })
-                        })
-                        .hover(|style| style.bg(bg_hover(palette)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.panel_set_preview_fit(id, true, cx);
-                        }))
-                        .child(Icon::new(IconName::Maximize2).small()),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("p{id}-preview-actual-size")))
-                        .h(px(26.0))
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_md()
-                        .bg(if preview_fit {
-                            bg_main(palette)
-                        } else {
-                            bg_hover(palette)
-                        })
-                        .text_color(if preview_fit {
-                            text_dim(palette)
-                        } else {
-                            accent(palette)
-                        })
-                        .text_xs()
-                        .cursor_pointer()
-                        .when(self.settings.tooltips_enabled, |el| {
-                            tooltip::attach(el, self.chrome.tooltip_layer.clone(), |window, cx| {
-                                Tooltip::new("Show image at 100%").build(window, cx)
-                            })
-                        })
-                        .hover(|style| style.bg(bg_hover(palette)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.panel_set_preview_fit(id, false, cx);
-                        }))
-                        .child("1:1"),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("p{id}-preview-expand")))
-                        .size(px(26.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_md()
-                        .bg(if preview_expanded {
-                            bg_hover(palette)
-                        } else {
-                            bg_main(palette)
-                        })
-                        .text_color(if preview_expanded {
-                            accent(palette)
-                        } else {
-                            text_dim(palette)
-                        })
-                        .cursor_pointer()
-                        .when(self.settings.tooltips_enabled, |el| {
-                            tooltip::attach(
-                                el,
-                                self.chrome.tooltip_layer.clone(),
-                                move |window, cx| {
-                                    Tooltip::new(if preview_expanded {
-                                        "Restore preview pane"
-                                    } else {
-                                        "Expand preview pane"
-                                    })
-                                    .build(window, cx)
-                                },
-                            )
-                        })
-                        .hover(|style| style.bg(bg_hover(palette)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.panel_toggle_preview_expanded(id, cx);
-                        }))
-                        .child(
-                            Icon::new(if preview_expanded {
-                                IconName::Minimize2
-                            } else {
-                                IconName::Fullscreen
-                            })
-                            .small(),
-                        ),
-                );
-        }
+        let mut controls_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .h(px(34.0))
+            .px_2()
+            .child(view_switch)
+            .child(div().flex_1().min_w(px(4.0)));
 
-        if text_controls && !git_diff_mode {
-            for (label, enabled, action) in [
-                (
-                    "Wrap",
-                    self.settings.inspector_word_wrap,
-                    "inspector.word-wrap",
-                ),
-                (
-                    "Whitespace",
-                    self.settings.inspector_whitespace,
-                    "inspector.whitespace",
-                ),
-                (
-                    "Lines",
-                    self.settings.inspector_line_numbers,
-                    "inspector.line-numbers",
-                ),
-                (
-                    "Filter",
-                    self.inspector_state.filter_open.contains(&id),
-                    "inspector.filter",
-                ),
-            ] {
-                let panel_id = id;
-                let filter_input_for_action = filter_input.clone();
-                toolbar = toolbar.child(
-                    div()
-                        .id(SharedString::from(format!("p{id}-inspector-{action}")))
-                        .when(true, |el| {
-                            self.control_tip(el, &format!("Toggle {label}"), action)
-                        })
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .text_xs()
-                        .cursor_pointer()
-                        .bg(if enabled {
-                            bg_hover(palette)
-                        } else {
-                            bg_main(palette)
-                        })
-                        .text_color(if enabled {
-                            accent(palette)
-                        } else {
-                            text_dim(palette)
-                        })
-                        .hover(|s| s.bg(bg_hover(palette)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            match action {
-                                "inspector.word-wrap" => {
-                                    this.settings.inspector_word_wrap =
-                                        !this.settings.inspector_word_wrap;
-                                    this.save_settings();
-                                }
-                                "inspector.whitespace" => {
-                                    this.settings.inspector_whitespace =
-                                        !this.settings.inspector_whitespace;
-                                    this.save_settings();
-                                }
-                                "inspector.line-numbers" => {
-                                    this.settings.inspector_line_numbers =
-                                        !this.settings.inspector_line_numbers;
-                                    this.save_settings();
-                                }
-                                _ => {
-                                    if this.inspector_state.filter_open.remove(&panel_id) {
-                                        this.inspector_state.filters.remove(&panel_id);
-                                        filter_input_for_action.update(cx, |input, cx| {
-                                            input.set_value("", window, cx)
-                                        });
-                                    } else {
-                                        this.inspector_state.filter_open.insert(panel_id);
-                                    }
-                                }
-                            }
-                            cx.notify();
-                        }))
-                        .child(label),
-                );
-            }
-            if self.inspector_state.filter_open.contains(&id) {
-                toolbar = toolbar.child(
-                    div().w(px(150.0)).child(
-                        Input::new(&filter_input)
-                            .small()
-                            .appearance(false)
-                            .bordered(false)
-                            .cleanable(true),
-                    ),
-                );
-            }
-        }
         if is_image && !git_diff_mode {
             let minimap = self.inspector_state.minimap;
-            toolbar = toolbar.child(
-                div()
-                    .id(SharedString::from(format!("p{id}-inspector-image-minimap")))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .text_xs()
-                    .cursor_pointer()
-                    .bg(if minimap {
-                        bg_hover(palette)
-                    } else {
-                        bg_main(palette)
+            controls_row = controls_row
+                .child(
+                    inspector_icon_button(
+                        format!("p{id}-preview-fit"),
+                        IconName::Maximize2,
+                        preview_fit,
+                        palette,
+                    )
+                    .when(self.settings.tooltips_enabled, |el| {
+                        tooltip::attach(el, self.chrome.tooltip_layer.clone(), |window, cx| {
+                            Tooltip::new("Fit image to pane").build(window, cx)
+                        })
                     })
-                    .text_color(if minimap {
-                        accent(palette)
-                    } else {
-                        text_dim(palette)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.panel_set_preview_fit(id, true, cx);
+                    })),
+                )
+                .child(
+                    inspector_text_button(
+                        format!("p{id}-preview-actual-size"),
+                        "1:1",
+                        !preview_fit,
+                        palette,
+                    )
+                    .when(self.settings.tooltips_enabled, |el| {
+                        tooltip::attach(el, self.chrome.tooltip_layer.clone(), |window, cx| {
+                            Tooltip::new("Show image at 100%").build(window, cx)
+                        })
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.panel_set_preview_fit(id, false, cx);
+                    })),
+                )
+                .child(
+                    inspector_icon_button(
+                        format!("p{id}-inspector-image-minimap"),
+                        IconName::Map,
+                        minimap,
+                        palette,
+                    )
+                    .when(true, |el| {
+                        self.control_tip(el, "Toggle Image Map", "inspector.image-minimap")
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.inspector_state.minimap = !this.inspector_state.minimap;
                         cx.notify();
+                    })),
+                )
+                .child(
+                    inspector_icon_button(
+                        format!("p{id}-preview-expand"),
+                        if preview_expanded {
+                            IconName::Minimize2
+                        } else {
+                            IconName::Fullscreen
+                        },
+                        preview_expanded,
+                        palette,
+                    )
+                    .when(self.settings.tooltips_enabled, |el| {
+                        tooltip::attach(el, self.chrome.tooltip_layer.clone(), move |window, cx| {
+                            Tooltip::new(if preview_expanded {
+                                "Restore preview pane"
+                            } else {
+                                "Expand preview pane"
+                            })
+                            .build(window, cx)
+                        })
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.panel_toggle_preview_expanded(id, cx);
+                    })),
+                )
+                .child(inspector_divider(palette));
+        }
+
+        let filter_open = self.inspector_state.filter_open.contains(&id);
+        if text_controls && !git_diff_mode {
+            for (label, icon, enabled, action) in [
+                (
+                    "Toggle Word Wrap",
+                    IconName::TextWrap,
+                    self.settings.inspector_word_wrap,
+                    "inspector.word-wrap",
+                ),
+                (
+                    "Toggle Whitespace",
+                    IconName::Pilcrow,
+                    self.settings.inspector_whitespace,
+                    "inspector.whitespace",
+                ),
+                (
+                    "Toggle Line Numbers",
+                    IconName::ListOrdered,
+                    self.settings.inspector_line_numbers,
+                    "inspector.line-numbers",
+                ),
+                (
+                    "Find in Preview",
+                    IconName::TextSearch,
+                    filter_open,
+                    "inspector.filter",
+                ),
+            ] {
+                controls_row = controls_row.child(
+                    inspector_icon_button(
+                        format!("p{id}-inspector-{action}"),
+                        icon,
+                        enabled,
+                        palette,
+                    )
+                    .when(true, |el| self.control_tip(el, label, action))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        match action {
+                            "inspector.word-wrap" => {
+                                this.settings.inspector_word_wrap =
+                                    !this.settings.inspector_word_wrap;
+                                this.save_settings();
+                            }
+                            "inspector.whitespace" => {
+                                this.settings.inspector_whitespace =
+                                    !this.settings.inspector_whitespace;
+                                this.save_settings();
+                            }
+                            "inspector.line-numbers" => {
+                                this.settings.inspector_line_numbers =
+                                    !this.settings.inspector_line_numbers;
+                                this.save_settings();
+                            }
+                            _ => {
+                                let open = !this.inspector_state.filter_open.contains(&id);
+                                this.inspector_set_filter_open(id, open, window, cx);
+                            }
+                        }
+                        cx.notify();
                     }))
-                    .child("Minimap"),
-            );
+                    .test_support(),
+                );
+            }
+            controls_row = controls_row.child(inspector_divider(palette));
         }
 
         // Details is a side pane for the selected item, so it stays available
         // for every preview the toolbar can show.
-        let details = self.inspector_state.details;
-        toolbar = toolbar.child(
-            div()
-                .id(SharedString::from(format!("p{id}-inspector-details")))
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .text_xs()
-                .cursor_pointer()
-                .when(true, |el| {
-                    self.control_tip(el, "Toggle Details Pane", "inspector.details")
-                })
-                .bg(if details {
-                    bg_hover(palette)
-                } else {
-                    bg_main(palette)
-                })
-                .text_color(if details {
-                    accent(palette)
-                } else {
-                    text_dim(palette)
-                })
-                .hover(|s| s.bg(bg_hover(palette)))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.inspector_state.details = !this.inspector_state.details;
-                    cx.notify();
-                }))
-                .child("Details"),
+        controls_row = controls_row.child(
+            inspector_icon_button(
+                format!("p{id}-inspector-details"),
+                IconName::Info,
+                self.inspector_state.details,
+                palette,
+            )
+            .when(true, |el| {
+                self.control_tip(el, "Toggle Details Pane", "inspector.details")
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.inspector_state.details = !this.inspector_state.details;
+                cx.notify();
+            })),
         );
 
-        toolbar = toolbar
-            .child(div().flex_1())
-            .child(
+        let mut header = overlay::popup_surface(format!("p{id}-inspector-toolbar"))
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(border_c(palette))
+            .rounded_t(px(CARD_RADIUS))
+            .bg(bg_main(palette))
+            .child(title_row)
+            .child(controls_row);
+
+        if filter_open && text_controls && !git_diff_mode {
+            if self.inspector_state.filter_focus_pending.remove(&id) {
+                window.focus(&filter_input.read(cx).focus_handle(cx), cx);
+            }
+            header = header.child(
                 div()
-                    .min_w(px(20.0))
-                    .flex_1()
-                    .truncate()
-                    .text_xs()
-                    .text_color(text_main(palette))
-                    .text_right()
-                    .child(f.view.name.clone()),
-            )
-            .child(
-                div()
-                    .id(SharedString::from(format!("p{id}-preview-previous")))
-                    .size(px(24.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_md()
-                    .text_color(text_dim(palette))
-                    .cursor_pointer()
-                    .when(self.settings.tooltips_enabled, |el| {
-                        tooltip::attach(el, self.chrome.tooltip_layer.clone(), |window, cx| {
-                            Tooltip::new("Previous item").build(window, cx)
-                        })
-                    })
-                    .hover(|style| style.bg(bg_hover(palette)).text_color(text_main(palette)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.panel_move_selection(id, -1, Modifiers::default(), cx);
-                    }))
-                    .child(Icon::new(IconName::ChevronLeft).small()),
-            )
-            .child(
-                div()
-                    .id(SharedString::from(format!("p{id}-preview-next")))
-                    .size(px(24.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_md()
-                    .text_color(text_dim(palette))
-                    .cursor_pointer()
-                    .when(self.settings.tooltips_enabled, |el| {
-                        tooltip::attach(el, self.chrome.tooltip_layer.clone(), |window, cx| {
-                            Tooltip::new("Next item").build(window, cx)
-                        })
-                    })
-                    .hover(|style| style.bg(bg_hover(palette)).text_color(text_main(palette)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.panel_move_selection(id, 1, Modifiers::default(), cx);
-                    }))
-                    .child(Icon::new(IconName::ChevronRight).small()),
+                    .id(SharedString::from(format!("p{id}-inspector-find")))
+                    .px_2()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .h(px(30.0))
+                            .pl_2()
+                            .pr_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(accent(palette))
+                            .bg(bg_main(palette))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(text_dim(palette))
+                                    .child(Icon::new(IconName::Search).xsmall()),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("p{id}-inspector-find-input")))
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .capture_key_down(cx.listener(
+                                        move |this, event: &KeyDownEvent, window, cx| {
+                                            if event.keystroke.key == "escape" {
+                                                this.inspector_set_filter_open(
+                                                    id, false, window, cx,
+                                                );
+                                                cx.stop_propagation();
+                                            }
+                                        },
+                                    ))
+                                    .child(
+                                        Input::new(&filter_input)
+                                            .small()
+                                            .appearance(false)
+                                            .bordered(false)
+                                            .cleanable(false),
+                                    ),
+                            )
+                            .child(
+                                inspector_icon_button(
+                                    format!("p{id}-inspector-find-close"),
+                                    IconName::X,
+                                    false,
+                                    palette,
+                                )
+                                .size(px(22.0))
+                                .when(self.settings.tooltips_enabled, |el| {
+                                    tooltip::attach(
+                                        el,
+                                        self.chrome.tooltip_layer.clone(),
+                                        |window, cx| Tooltip::new("Close (Esc)").build(window, cx),
+                                    )
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.inspector_set_filter_open(id, false, window, cx);
+                                }))
+                                .test_support(),
+                            ),
+                    )
+                    .with_animation(
+                        SharedString::from(format!("p{id}-inspector-find-enter")),
+                        motion::entrance_animation(),
+                        |row, progress| {
+                            let eased = motion::ease_out_cubic(progress);
+                            row.h(px(38.0 * eased)).opacity(eased)
+                        },
+                    ),
             );
+        }
+
+        let footer_meta = if f.is_folder {
+            format!(
+                "{} · {} folders · {} files",
+                displayed_type, f.view.folders, f.view.files
+            )
+        } else {
+            format!("{} · {}", displayed_type, f.view.size)
+        };
+        let footer = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .flex_shrink_0()
+            .px_3()
+            .h(px(28.0))
+            .border_t_1()
+            .border_color(border_c(palette))
+            .text_xs()
+            .text_color(text_faint(palette))
+            .child(div().flex_1().min_w(px(0.0)).truncate().child(footer_meta))
+            .child(div().flex_shrink_0().child("Space to close · ↑↓ to browse"));
 
         let mut pane = div()
             .flex()
@@ -880,7 +881,7 @@ impl Drift {
             .flex_shrink_0()
             .bg(bg_main(palette))
             .rounded(px(CARD_RADIUS))
-            .child(toolbar);
+            .child(header);
 
         if is_image && !git_diff_mode {
             let checkerboard = canvas(
@@ -1181,6 +1182,7 @@ impl Drift {
                                 .min_w(px(0.0))
                                 .min_h(px(0.0))
                                 .p_2()
+                                .relative()
                                 .child(file_details_el(
                                     id,
                                     &f,
@@ -1192,7 +1194,8 @@ impl Drift {
                                         .and_then(|content| content.image_size),
                                     self.settings.reverse_scroll_direction,
                                     palette,
-                                )),
+                                ))
+                                .child(self.details_close_button(id, cx)),
                         )
                     }),
             );
@@ -1428,122 +1431,50 @@ impl Drift {
                     .into_any_element()
             };
 
-            pane = pane
-                .when(!self.inspector_state.details, |element| {
-                    element
-                        .child(
+            pane = pane.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .min_h(px(0.0))
+                            .pt_2()
+                            .px_3()
+                            .child(body),
+                    )
+                    .when(self.inspector_state.details, |element| {
+                        element.child(
                             div()
                                 .flex()
-                                .flex_col()
-                                .items_center()
-                                .gap_1()
-                                .py_3()
-                                .px_3()
-                                .child(
-                                    div()
-                                        .text_color(
-                                            file_icon_for(
-                                                f.view.name.as_ref(),
-                                                f.is_folder,
-                                                palette,
-                                            )
-                                            .1,
-                                        )
-                                        .child(Icon::new(
-                                            file_icon_for(
-                                                f.view.name.as_ref(),
-                                                f.is_folder,
-                                                palette,
-                                            )
-                                            .0,
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(text_main(palette))
-                                        .child(f.view.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(text_faint(palette))
-                                        .child(format!("{} · {}", displayed_type, f.view.size)),
-                                ),
-                        )
-                        .when(f.is_folder, |element| {
-                            element.child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .px_3()
-                                    .pb_2()
-                                    .gap_4()
-                                    .text_xs()
-                                    .text_color(text_dim(palette))
-                                    .child(format!("Folders {}", f.view.folders))
-                                    .child(format!("Files {}", f.view.files)),
-                            )
-                        })
-                        .child(
-                            div()
-                                .px_3()
-                                .py_1()
-                                .text_xs()
-                                .text_color(text_faint(palette))
-                                .child(if f.is_folder { "Contents" } else { "Preview" }),
-                        )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .min_h(px(0.0))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
+                                .w_full()
+                                .h(px(INSPECTOR_DETAILS_HEIGHT))
+                                .flex_shrink_0()
                                 .min_w(px(0.0))
                                 .min_h(px(0.0))
-                                .px_3()
-                                .child(body),
+                                .p_2()
+                                .relative()
+                                .child(file_details_el(
+                                    id,
+                                    &f,
+                                    &displayed_type,
+                                    full.as_deref(),
+                                    None,
+                                    self.settings.reverse_scroll_direction,
+                                    palette,
+                                ))
+                                .child(self.details_close_button(id, cx)),
                         )
-                        .when(self.inspector_state.details, |element| {
-                            element.child(
-                                div()
-                                    .flex()
-                                    .w_full()
-                                    .h(px(INSPECTOR_DETAILS_HEIGHT))
-                                    .flex_shrink_0()
-                                    .min_w(px(0.0))
-                                    .min_h(px(0.0))
-                                    .p_2()
-                                    .child(file_details_el(
-                                        id,
-                                        &f,
-                                        &displayed_type,
-                                        full.as_deref(),
-                                        None,
-                                        self.settings.reverse_scroll_direction,
-                                        palette,
-                                    )),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .border_t_1()
-                        .border_color(border_c(palette))
-                        .text_xs()
-                        .text_color(text_faint(palette))
-                        .child("Space to close · ↑↓ to browse"),
-                );
+                    }),
+            );
         }
+        let pane = pane.child(footer);
 
         Some(
             pane.relative()
@@ -1585,4 +1516,127 @@ impl Drift {
         );
         scroll.set_offset(point(px(-x), px(-y)));
     }
+}
+
+impl Drift {
+    /// Opens or closes the preview's find row. Opening focuses the box so the
+    /// user can type straight away; closing clears the query and hands the
+    /// keyboard back to the listing.
+    pub(crate) fn inspector_set_filter_open(
+        &mut self,
+        id: PanelId,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = self.inspector_state.filter_inputs.get(&id).cloned();
+        if open {
+            self.inspector_state.filter_open.insert(id);
+            self.inspector_state.filter_focus_pending.insert(id);
+        } else {
+            self.inspector_state.filter_open.remove(&id);
+            self.inspector_state.filter_focus_pending.remove(&id);
+            self.inspector_state.filters.remove(&id);
+            if let Some(input) = input {
+                let had_focus = input.read(cx).focus_handle(cx).is_focused(window);
+                input.update(cx, |input, cx| input.set_value("", window, cx));
+                if had_focus {
+                    window.focus(&self.chrome.focus_handle, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+}
+
+impl Drift {
+    /// The ✕ in the details card's corner. It sits outside the card's scroll
+    /// area so it stays put while the rows scroll.
+    fn details_close_button(&self, id: PanelId, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .absolute()
+            .top(px(16.0))
+            .right(px(16.0))
+            .child(
+                inspector_icon_button(
+                    format!("p{id}-details-close"),
+                    IconName::X,
+                    false,
+                    self.palette,
+                )
+                .size(px(22.0))
+                .when(true, |el| {
+                    self.control_tip(el, "Close Details Pane", "inspector.details")
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.inspector_state.details = false;
+                    cx.notify();
+                }))
+                .test_support(),
+            )
+            .into_any_element()
+    }
+}
+
+/// A square toolbar button holding one icon. `active` marks a toggle that is on.
+fn inspector_icon_button(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    active: bool,
+    palette: config::Resolved,
+) -> Stateful<Div> {
+    inspector_button_base(id, active, palette)
+        .size(px(26.0))
+        .justify_center()
+        .child(Icon::new(icon).small())
+}
+
+/// A toolbar button holding a short label, styled like the icon buttons.
+fn inspector_text_button(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    active: bool,
+    palette: config::Resolved,
+) -> Stateful<Div> {
+    inspector_button_base(id, active, palette)
+        .h(px(26.0))
+        .px_2()
+        .text_xs()
+        .child(label)
+}
+
+fn inspector_button_base(
+    id: impl Into<ElementId>,
+    active: bool,
+    palette: config::Resolved,
+) -> Stateful<Div> {
+    let rest = if active {
+        accent(palette)
+    } else {
+        text_dim(palette)
+    };
+    let hovered = if active {
+        accent(palette)
+    } else {
+        text_main(palette)
+    };
+    div()
+        .id(id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .rounded_md()
+        .cursor_pointer()
+        .text_color(rest)
+        .when(active, |el| el.bg(bg_hover(palette)))
+        .hover(move |style| style.bg(bg_hover(palette)).text_color(hovered))
+}
+
+fn inspector_divider(palette: config::Resolved) -> Div {
+    div()
+        .flex_shrink_0()
+        .w(px(1.0))
+        .h(px(16.0))
+        .mx_1()
+        .bg(border_c(palette))
 }

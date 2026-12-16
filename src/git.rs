@@ -70,6 +70,13 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Whether `path` is the project's root or lies inside it.
+    pub fn contains(&self, path: &Path) -> bool {
+        let path = normalized_path(path);
+        path.strip_prefix(&self.root_key)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    }
+
     pub fn entry_status_for(&self, path: &Path, is_directory: bool) -> Option<EntryStatus> {
         let path = normalized_path(path);
         let relative = path.strip_prefix(&self.root_key)?;
@@ -128,6 +135,11 @@ pub fn new_status_worker() -> StatusWorker {
                 .collect()
         },
     )
+}
+
+#[cfg(test)]
+pub(crate) fn snapshot_for_tests(directory: &Path) -> Option<Snapshot> {
+    read_snapshot(directory)
 }
 
 #[cfg(test)]
@@ -357,6 +369,29 @@ mod tests {
             snapshot.entry_status_for(&root.join("src/main.rs"), false),
             Some(EntryStatus::Changed(ChangeKind::Modified))
         );
+    }
+
+    #[test]
+    fn contains_paths_inside_the_project_only() {
+        let root = PathBuf::from(r"C:\repo");
+        let snapshot = Snapshot {
+            root: root.clone(),
+            branch: None,
+            root_key: normalized_path(&root),
+            changes: HashMap::new(),
+            changed_descendants: Arc::new(HashMap::new()),
+        };
+        assert!(snapshot.contains(&root));
+        assert!(snapshot.contains(Path::new(r"C:\repo\src\ui")));
+        assert!(
+            snapshot.contains(Path::new(r"c:\REPO\src")),
+            "case-insensitive"
+        );
+        assert!(
+            !snapshot.contains(Path::new(r"C:\repository")),
+            "a sibling sharing a prefix"
+        );
+        assert!(!snapshot.contains(Path::new(r"C:\other")));
     }
 
     #[test]

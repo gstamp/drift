@@ -948,18 +948,15 @@ fn filter_retention_footer_visibility_and_inspector_layout(cx: &mut TestAppConte
                 .listing
                 .include_subfolders = false;
         });
-        window.render_frame(cx);
-        window.click("p0-inspector-layout-bottom", cx);
-        assert_eq!(
-            view.read(cx).panels[&PanelId::from(0)].inspector_layout,
-            "bottom"
-        );
-        window.render_frame(cx);
-        window.click("p0-inspector-layout-right", cx);
-        assert_eq!(
-            view.read(cx).panels[&PanelId::from(0)].inspector_layout,
-            "right"
-        );
+        // The single layout button cycles auto → right → bottom → auto.
+        for expected in ["right", "bottom", "auto"] {
+            window.render_frame(cx);
+            window.click("p0-inspector-layout", cx);
+            assert_eq!(
+                view.read(cx).panels[&PanelId::from(0)].inspector_layout,
+                expected
+            );
+        }
     })
     .unwrap();
     let _ = std::fs::remove_dir_all(dir);

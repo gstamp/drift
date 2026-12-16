@@ -312,3 +312,38 @@ fn rename_refresh_keeps_rows_and_scroll_position(cx: &mut TestAppContext) {
     assert_eq!(scroll.offset().y, scrolled, "scroll moved after the read");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A git status refresh for the same project keeps the folder badges on
+/// screen until the new status lands, instead of clearing them first.
+#[gpui_kit::test]
+fn git_status_refresh_keeps_badges_until_the_new_status_lands(cx: &mut TestAppContext) {
+    let _config = isolated_config("refresh-git-badges");
+    let dir = fixture_dir("refresh-git-badges");
+    gix::init(&dir).unwrap();
+    std::fs::write(dir.join("sub").join("changed.txt"), "x").unwrap();
+    let outside = fixture_dir("refresh-git-badges-outside");
+    let (_window, view) = tab_test_window(cx, Box::new(fs::RealBackend::new()));
+    let panel = PanelId::from(0);
+    view.update(cx, |this, cx| {
+        this.settings.show_git_status = true;
+        this.panel_navigate_path(panel, &dir, cx);
+        let snapshot = crate::git::snapshot_for_tests(&dir).expect("a git project");
+        assert!(snapshot.entry_status_for(&dir.join("sub"), true).is_some());
+        this.git.snapshots.insert(panel, snapshot);
+
+        // Files change and the status is asked for again.
+        this.request_git_statuses(true);
+        assert!(this.git.status_pending.contains(&panel));
+        assert!(
+            this.git.snapshots.contains_key(&panel),
+            "the badges blanked while the new status was read"
+        );
+
+        // A folder outside the project must not show the old project's badges.
+        this.panel_navigate_path(panel, &outside, cx);
+        this.request_git_statuses(true);
+        assert!(!this.git.snapshots.contains_key(&panel));
+    });
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(outside);
+}

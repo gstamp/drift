@@ -15,6 +15,9 @@ pub(crate) struct Inspector {
     pub(crate) filters: HashMap<PanelId, String>,
     pub(crate) filter_paths: HashMap<PanelId, PathBuf>,
     pub(crate) filter_open: HashSet<PanelId>,
+    /// Find rows that were just opened and take the keyboard once their box
+    /// is on screen (a box that is not rendered yet cannot hold focus).
+    pub(crate) filter_focus_pending: HashSet<PanelId>,
     pub(crate) minimap: bool,
     pub(crate) details: bool,
     pub(crate) image_scrolls: HashMap<PanelId, ScrollHandle>,
@@ -29,6 +32,7 @@ impl Inspector {
             filters: HashMap::new(),
             filter_paths: HashMap::new(),
             filter_open: HashSet::new(),
+            filter_focus_pending: HashSet::new(),
             minimap: false,
             details: true,
             image_scrolls: HashMap::new(),
