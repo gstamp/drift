@@ -1,0 +1,105 @@
+[package]
+name = "drift"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[workspace]
+members = ["crates/core"]
+
+[dependencies]
+drift-core = { path = "crates/core" }
+gpui-kit = "0.7.1"
+pdf-extract = "0.12"
+roxmltree = "0.21"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+unicode-segmentation = "=1.13.3"
+raw-window-handle = "0.6"
+zip = { version = "8.6", default-features = false, features = ["deflate", "deflate64", "bzip2", "zstd", "lzma", "xz", "ppmd"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+gix = { version = "0.89", default-features = false, features = ["status", "blob-diff", "parallel", "sha1"] }
+
+[target.'cfg(windows)'.dependencies]
+# Patched to vendor/gpui-pre-windows; read for OLE drag state.
+gpui-pre-windows = "0.3.8"
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_System_WindowsProgramming",
+    "Win32_Devices_PortableDevices",
+    "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
+    "Win32_NetworkManagement_WNet",
+    "Win32_NetworkManagement_NetManagement",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows = { version = "0.58", features = [
+    "implement",
+    "Win32_Devices_PortableDevices",
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_Storage_FileSystem",
+    "Win32_System_WinRT",
+    "Win32_UI_Controls",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+    "Data_Pdf",
+    "Foundation_Collections",
+    "Storage",
+    "Storage_Provider",
+    "Storage_Streams",
+] }
+windows-core = "0.58"
+winreg = "0.55"
+
+[build-dependencies]
+embed-resource = "3"
+
+[dev-dependencies]
+gpui-kit = { version = "0.7.1", features = ["test-support"] }
+
+[patch.crates-io]
+gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+
+[profile.dev.package]
+gpui-pre = { opt-level = 3 }
+gpui-component = { opt-level = 3 }
+gpui-kit = { opt-level = 3 }
+gpui-kit-assets = { opt-level = 3 }
+gpui-pre-macros = { opt-level = 3 }
+gpui-pre-platform = { opt-level = 3 }
+rustybuzz = { opt-level = 3 }
+taffy = { opt-level = 3 }
+ttf-parser = { opt-level = 3 }
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+# Production code must not panic on unexpected state. Tests may still unwrap.
+unwrap_used = "warn"
+expect_used = "warn"

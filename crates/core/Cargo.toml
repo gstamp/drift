@@ -1,0 +1,8 @@
+[package]
+name = "drift-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Pure model and rules. No gpui, windows or platform crates (architecture.md 5.1).
+[dependencies]

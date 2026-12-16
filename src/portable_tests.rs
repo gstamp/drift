@@ -1,0 +1,489 @@
+//! GPUI tests for phones and cameras, run against the in-memory device in
+//! `portable_devices::mock`.
+
+use super::{drag_cue, file_history, file_operations, fs, Drift, FileDrag, NamePrompt};
+use crate::panels::PanelId;
+use crate::portable_devices::mock::MockBackend;
+use crate::portable_devices::{PortableBackend, PortableItemRef, StorageAccess};
+use crate::tests::{fixture_dir, isolated_config, tab_test_window_with_devices};
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::TestAppContext;
+use gpui_kit::{AnyWindowHandle, AppContext, Entity};
+use std::sync::Arc;
+
+/// A mock phone for one test. Each test gets its own device and hands it to
+/// its own window, so tests no longer share process state (P3.4).
+struct Device {
+    mock: MockBackend,
+}
+
+impl Device {
+    fn attach() -> Self {
+        Self {
+            mock: MockBackend::phone(),
+        }
+    }
+
+    fn devices(&self) -> Arc<dyn PortableBackend> {
+        Arc::new(self.mock.clone())
+    }
+}
+
+fn open(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    view: &Entity<Drift>,
+    location: &PortableItemRef,
+) {
+    let key = location.key();
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.locations.portable_device_worker.request_discovery();
+            this.poll_backend();
+            this.panel_navigate(PanelId::from(0), &key, cx);
+            this.poll_backend();
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+}
+
+fn names(cx: &mut TestAppContext, view: &Entity<Drift>) -> Vec<String> {
+    cx.update(|cx| {
+        let mut names: Vec<String> = view
+            .read(cx)
+            .panel_visible(PanelId::from(0))
+            .into_iter()
+            .map(|(_, entry)| entry.view.name.to_string())
+            .collect();
+        names.sort();
+        names
+    })
+}
+
+fn select(cx: &mut TestAppContext, view: &Entity<Drift>, wanted: &[&str]) {
+    cx.update(|cx| {
+        view.update(cx, |this, _| {
+            let indexes: Vec<usize> = this
+                .panel_visible(PanelId::from(0))
+                .into_iter()
+                .filter(|(_, entry)| wanted.contains(&entry.view.name.as_ref()))
+                .map(|(index, _)| index)
+                .collect();
+            this.set_panel_selection(PanelId::from(0), &indexes, None);
+        })
+    });
+}
+
+fn finish(cx: &mut TestAppContext, view: &Entity<Drift>) -> file_operations::Completion {
+    cx.update(|cx| {
+        view.read(cx)
+            .operations_hub
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the job should finish")
+    })
+}
+
+fn apply(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    view: &Entity<Drift>,
+    done: file_operations::Completion,
+) {
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, _| {
+            this.apply_operation_completion(done);
+            this.poll_backend();
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn copy_from_device_asks_about_clashes_in_the_card_then_copies(cx: &mut TestAppContext) {
+    let _config = isolated_config("portable-pull");
+    let device = Device::attach();
+    let storage = device.mock.storage_root();
+    let dcim = device.mock.folder(&storage, "DCIM");
+    device.mock.file(&dcim, "a.jpg", b"new a");
+    device.mock.file(&dcim, "b.jpg", b"new b");
+    let pc = fixture_dir("portable-pull");
+    std::fs::write(pc.join("a.jpg"), "old a").unwrap();
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &dcim);
+    assert_eq!(names(cx, &view), ["a.jpg", "b.jpg"]);
+    select(cx, &view, &["a.jpg", "b.jpg"]);
+    cx.update(|cx| {
+        view.update(cx, |this, _| {
+            let sources = this.panel_selected_portable(PanelId::from(0));
+            assert_eq!(sources.len(), 2);
+            this.queue_device_to_pc(sources, pc.to_path_buf(), fs::TransferMode::Copy);
+        })
+    });
+    let asked = finish(cx, &view);
+    assert!(asked.conflict.is_some(), "a.jpg already exists on the PC");
+    assert!(
+        !pc.join("b.jpg").exists(),
+        "nothing is copied before the answer"
+    );
+    apply(cx, window, &view, asked);
+    cx.update_window(window, |_, window, cx| {
+        assert!(window.find("operation-card-question-1").visible());
+        window.click("operation-card-keep-both-1", cx);
+    })
+    .unwrap();
+    let done = finish(cx, &view);
+    apply(cx, window, &view, done);
+    cx.update(|cx| {
+        let job = &view.read(cx).operations_hub.jobs.jobs[0];
+        assert_eq!(
+            job.state,
+            crate::operation_jobs::JobState::Finished(crate::operation_jobs::Outcome::Succeeded)
+        );
+    });
+    assert_eq!(std::fs::read_to_string(pc.join("a.jpg")).unwrap(), "old a");
+    assert_eq!(
+        std::fs::read_to_string(pc.join("a (2).jpg")).unwrap(),
+        "new a"
+    );
+    assert_eq!(std::fs::read_to_string(pc.join("b.jpg")).unwrap(), "new b");
+    let _ = std::fs::remove_dir_all(pc);
+}
+
+#[gpui_kit::test]
+fn dropping_pc_files_on_a_device_folder_copies_them_and_undo_removes_them(cx: &mut TestAppContext) {
+    let _config = isolated_config("portable-push");
+    let device = Device::attach();
+    let storage = device.mock.storage_root();
+    let download = device.mock.folder(&storage, "Download");
+    let pc = fixture_dir("portable-push");
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &download);
+    assert!(names(cx, &view).is_empty());
+    cx.update_window(window, |_, window, cx| {
+        // The empty device folder says so rather than looking broken.
+        assert!(window.find("p0-portable-state").visible());
+        view.update(cx, |this, _| {
+            this.drop_into_panel(
+                PanelId::from(0),
+                vec![pc.join("a.txt")],
+                drag_cue::DropEffect::Copy,
+            )
+        });
+    })
+    .unwrap();
+    let done = finish(cx, &view);
+    assert!(done.details.is_none(), "{}", done.message);
+    apply(cx, window, &view, done);
+    assert_eq!(
+        names(cx, &view),
+        ["a.txt"],
+        "the folder reloads after the copy"
+    );
+    let copied = device.mock.child(&download, "a.txt").unwrap();
+    assert_eq!(device.mock.data(&copied).unwrap(), b"alpha\nbeta\n");
+    assert!(pc.join("a.txt").exists(), "a copy keeps the PC original");
+
+    cx.update(|cx| {
+        view.update(cx, |this, _| {
+            this.queue_file_history(file_history::HistoryDirection::Undo)
+        })
+    });
+    let undone = finish(cx, &view);
+    apply(cx, window, &view, undone);
+    assert!(device.mock.names(&download).is_empty());
+    assert!(names(cx, &view).is_empty());
+    let _ = std::fs::remove_dir_all(pc);
+}
+
+#[gpui_kit::test]
+fn rename_and_new_folder_use_the_name_prompt_and_undo(cx: &mut TestAppContext) {
+    let _config = isolated_config("portable-rename");
+    let device = Device::attach();
+    let storage = device.mock.storage_root();
+    device.mock.file(&storage, "IMG_1.jpg", b"x");
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &storage);
+    select(cx, &view, &["IMG_1.jpg"]);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.run_action("rename.open", window, cx);
+            assert!(matches!(
+                this.rename.prompt,
+                Some(NamePrompt::PortableRename(_))
+            ));
+            this.rename.name.set_text("Beach.jpg".into());
+            this.submit_name_prompt(window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| view.update(cx, |this, _| this.poll_backend()));
+    assert_eq!(device.mock.names(&storage), ["Beach.jpg"]);
+    assert_eq!(names(cx, &view), ["Beach.jpg"]);
+
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.run_action("file.new-folder", window, cx);
+            assert!(matches!(
+                this.rename.prompt,
+                Some(NamePrompt::PortableNewFolder(_))
+            ));
+            this.rename.name.set_text("Trips".into());
+            this.submit_name_prompt(window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| view.update(cx, |this, _| this.poll_backend()));
+    assert_eq!(names(cx, &view), ["Beach.jpg", "Trips"]);
+
+    for _ in 0..2 {
+        cx.update(|cx| {
+            view.update(cx, |this, _| {
+                this.queue_file_history(file_history::HistoryDirection::Undo)
+            })
+        });
+        let undone = finish(cx, &view);
+        apply(cx, window, &view, undone);
+    }
+    assert_eq!(device.mock.names(&storage), ["IMG_1.jpg"]);
+    assert_eq!(names(cx, &view), ["IMG_1.jpg"]);
+}
+
+#[gpui_kit::test]
+fn delete_removes_device_rows_and_read_only_storage_refuses(cx: &mut TestAppContext) {
+    let _config = isolated_config("portable-delete");
+    let device = Device::attach();
+    let storage = device.mock.storage_root();
+    let old = device.mock.folder(&storage, "Old");
+    device.mock.file(&old, "x.txt", b"x");
+    device.mock.file(&storage, "keep.txt", b"k");
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &storage);
+    select(cx, &view, &["Old"]);
+    cx.update(|cx| {
+        view.update(cx, |this, _| {
+            let items = this.panel_selected_portable(PanelId::from(0));
+            this.queue_portable_delete(items);
+        })
+    });
+    let done = finish(cx, &view);
+    apply(cx, window, &view, done);
+    assert_eq!(names(cx, &view), ["keep.txt"]);
+
+    device.mock.set_access(StorageAccess::ReadOnly);
+    cx.update(|cx| {
+        view.update(cx, |this, _| {
+            this.locations.portable_device_worker.reload(&storage.key());
+            this.poll_backend();
+        })
+    });
+    select(cx, &view, &["keep.txt"]);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.run_action("file.delete", window, cx);
+            assert_eq!(
+                this.chrome.status_message.as_deref(),
+                Some("Items on Internal shared storage cannot be deleted")
+            );
+            this.run_action("file.new-folder", window, cx);
+            assert_eq!(
+                this.chrome.status_message.as_deref(),
+                Some("Internal shared storage is read-only")
+            );
+            this.run_action("file.duplicate", window, cx);
+            assert_eq!(
+                this.chrome.status_message.as_deref(),
+                Some("That isn't available on a portable device")
+            );
+        });
+    })
+    .unwrap();
+    assert!(device
+        .mock
+        .exists(&device.mock.child(&storage, "keep.txt").unwrap()));
+}
+
+#[gpui_kit::test]
+fn locked_and_disconnected_devices_explain_themselves_and_recover(cx: &mut TestAppContext) {
+    let _config = isolated_config("portable-locked");
+    let device = Device::attach();
+    device.mock.set_locked(true);
+    let root = device.mock.device_root();
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &root);
+    cx.update_window(window, |_, window, cx| {
+        let state = window.find("p0-portable-state");
+        assert!(state.visible());
+        let message = view
+            .read(cx)
+            .portable_empty_state(PanelId::from(0))
+            .unwrap()
+            .0;
+        assert!(message.contains("Unlock it"), "{message}");
+        device.mock.set_locked(false);
+        window.click("p0-portable-state-action", cx);
+        view.update(cx, |this, _| this.poll_backend());
+        window.render_frame(cx);
+        assert!(window.try_find("p0-portable-state").is_none());
+    })
+    .unwrap();
+    assert_eq!(names(cx, &view), ["Internal shared storage"]);
+
+    device.mock.unplug();
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, _| {
+            this.locations.portable_device_worker.request_discovery();
+            this.poll_backend();
+        });
+        window.render_frame(cx);
+        let message = view
+            .read(cx)
+            .portable_empty_state(PanelId::from(0))
+            .unwrap()
+            .0;
+        assert!(message.contains("disconnected"), "{message}");
+        window.click("p0-portable-state-action", cx);
+        assert_eq!(view.read(cx).panels[&PanelId::from(0)].current, "This PC");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn device_items_copied_in_drift_paste_into_a_pc_folder(cx: &mut TestAppContext) {
+    let _config = isolated_config("portable-clipboard");
+    let device = Device::attach();
+    let storage = device.mock.storage_root();
+    device.mock.file(&storage, "clip.jpg", b"clip");
+    let pc = fixture_dir("portable-clipboard");
+    let rows = fs::ListingPort::read_dir(
+        &mut fs::RealBackend::new(),
+        &pc,
+        fs::ListingOptions::default(),
+    );
+    let (window, view) = tab_test_window_with_devices(
+        cx,
+        Box::new(fs::MockBackend::seeded(&pc, rows)),
+        device.devices(),
+    );
+    open(cx, window, &view, &storage);
+    select(cx, &view, &["clip.jpg"]);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.run_action("file.cut", window, cx);
+            assert!(this.locations.portable_clipboard.is_some());
+            this.panel_navigate_path(PanelId::from(0), &pc, cx);
+            this.run_action("file.paste", window, cx);
+        });
+    })
+    .unwrap();
+    let done = finish(cx, &view);
+    apply(cx, window, &view, done);
+    assert_eq!(std::fs::read(pc.join("clip.jpg")).unwrap(), b"clip");
+    assert!(
+        device.mock.child(&storage, "clip.jpg").is_none(),
+        "cut moves"
+    );
+    cx.update(|cx| assert!(view.read(cx).locations.portable_clipboard.is_none()));
+    let _ = std::fs::remove_dir_all(pc);
+}
+
+#[gpui_kit::test]
+fn dragging_device_rows_onto_a_pc_folder_copies_them(cx: &mut TestAppContext) {
+    let _config = isolated_config("portable-drag");
+    let device = Device::attach();
+    let storage = device.mock.storage_root();
+    device.mock.file(&storage, "drag.jpg", b"dragged");
+    let pc = fixture_dir("portable-drag");
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &storage);
+    select(cx, &view, &["drag.jpg"]);
+    cx.update(|cx| {
+        view.update(cx, |this, cx| {
+            let payload = FileDrag {
+                paths: Vec::new(),
+                portable: this.panel_selected_portable(PanelId::from(0)),
+            };
+            // A drop that lands nowhere uses up its device items, so a later
+            // drop from another app cannot copy them by mistake.
+            let paths = crate::portable_ui::drag_sources(&payload);
+            this.drop_paths_on_item(paths, None, false, drag_cue::DropEffect::Copy, cx);
+            assert!(crate::portable_ui::take_dropped().is_empty());
+
+            // What a drop handler does with the payload.
+            let paths = crate::portable_ui::drag_sources(&payload);
+            this.queue_drag_drop(paths, pc.to_path_buf(), drag_cue::DropEffect::Move);
+        })
+    });
+    let done = finish(cx, &view);
+    apply(cx, window, &view, done);
+    assert_eq!(std::fs::read(pc.join("drag.jpg")).unwrap(), b"dragged");
+    assert!(
+        device.mock.child(&storage, "drag.jpg").is_some(),
+        "leaving a device copies, like leaving a drive"
+    );
+    let _ = std::fs::remove_dir_all(pc);
+}
+
+#[gpui_kit::test]
+fn opening_a_non_folder_item_at_the_device_root_reports_instead_of_recursing(
+    cx: &mut TestAppContext,
+) {
+    let _config = isolated_config("portable-root-file");
+    let device = Device::attach();
+    let root = device.mock.device_root();
+    device.mock.file(&root, "Camera settings", b"");
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &root);
+    select(cx, &view, &["Camera settings"]);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.run_action("file.open", window, cx);
+            assert_eq!(
+                this.chrome.status_message.as_deref(),
+                Some("Camera settings can't be opened")
+            );
+            // Enter goes through the panel's own open; it must end too.
+            this.panel_open_selected(PanelId::from(0), cx);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_filter_that_hides_device_rows_offers_clear_filters(cx: &mut TestAppContext) {
+    let _config = isolated_config("portable-filter");
+    let device = Device::attach();
+    let storage = device.mock.storage_root();
+    device.mock.file(&storage, "photo.jpg", b"x");
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &storage);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, _| {
+            this.panels
+                .get_mut(&PanelId::from(0))
+                .unwrap()
+                .listing
+                .file_query = "zzz".into();
+        });
+        window.render_frame(cx);
+        assert!(view
+            .read(cx)
+            .portable_empty_state(PanelId::from(0))
+            .is_none());
+        assert!(window.try_find("p0-portable-state").is_none());
+        assert!(window.find("p0-clear-filters").visible());
+    })
+    .unwrap();
+}

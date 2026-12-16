@@ -1,0 +1,33 @@
+//! Window chrome state: the native window handle and the title last set on it,
+//! the tooltip layer, the root focus handle, the status line, and the taskbar
+//! progress.
+
+use crate::taskbar_progress::TaskbarProgress;
+use crate::tooltip::TooltipLayer;
+use gpui_kit::{Entity, FocusHandle};
+
+pub(crate) struct Chrome {
+    pub(crate) window_handle: usize,
+    pub(crate) last_window_title: String,
+    pub(crate) tooltip_layer: Entity<TooltipLayer>,
+    pub(crate) focus_handle: FocusHandle,
+    pub(crate) status_message: Option<String>,
+    pub(crate) taskbar: TaskbarProgress,
+}
+
+impl Chrome {
+    pub(crate) fn new(
+        tooltip_layer: Entity<TooltipLayer>,
+        focus_handle: FocusHandle,
+        status_message: Option<String>,
+    ) -> Self {
+        Self {
+            window_handle: 0,
+            last_window_title: String::new(),
+            tooltip_layer,
+            focus_handle,
+            status_message,
+            taskbar: TaskbarProgress::default(),
+        }
+    }
+}

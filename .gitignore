@@ -1,0 +1,9 @@
+target
+dist
+work
+# Agent instructions, agent skills and local tool config (kept on disk, not published)
+AGENTS.md
+.agents/
+t3.json
+architecture.md
+skills-lock.json
