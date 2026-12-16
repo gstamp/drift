@@ -92,7 +92,7 @@ Do this once before the first release.
 
 ### Versioning
 
-release-plz reads the next version from the Conventional Commit subjects merged since the last tag. With squash merges, that is the PR title.
+release-plz reads the next version from the Conventional Commit subjects merged since the last tag. With squash merges, that is the PR title. Only `fix`, `feat` and breaking commits open a release PR (`release_commits` in `release-plz.toml`); other types wait for the next release-worthy commit.
 
 | Commit subject starts with | Bump | Example |
 | --- | --- | --- |
