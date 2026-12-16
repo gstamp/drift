@@ -696,13 +696,18 @@ mod size_priority_tests {
         assert!(backend.take_size_pending_changed());
 
         let started = Instant::now();
-        while backend.size_pending(&child) && started.elapsed() < Duration::from_secs(30) {
+        let mut finished = false;
+        while started.elapsed() < Duration::from_secs(30) {
             backend.poll_sizes();
+            if backend.take_size_pending_changed() && !backend.size_pending(&child) {
+                finished = true;
+                break;
+            }
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert!(!backend.size_pending(&child), "the scan finished");
+        assert!(finished, "the scan finished and reported a pending change");
+        assert!(!backend.size_pending(&child));
         assert!(!backend.size_pending(&inner));
-        assert!(backend.take_size_pending_changed(), "finishing is a change");
         drop(backend);
         let _ = std::fs::remove_dir_all(&root);
     }

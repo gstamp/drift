@@ -38,150 +38,61 @@ pub fn create_shortcuts(sources: &[PathBuf], destination: &Path) -> OperationRep
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        use crate::platform::win32::shell_link::ShellLinks;
+
         // WScript expands short Windows names in saved targets. Normalize each
         // path without filesystem canonicalization so comparison matches.
-        let items: Vec<_> = sources
-            .iter()
-            .map(|source| {
-                serde_json::json!({
-                    "source": source,
-                    "target": shortcut_target_path(source),
-                })
-            })
-            .collect();
-        let payload = serde_json::json!({
-            "destination": destination,
-            "items": items,
-        });
-        let payload = serde_json::to_vec(&payload).unwrap_or_default();
-        let encoded = base64_encode(&payload);
-        const SCRIPT: &str = r#"
-$ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$json = [Text.Encoding]::UTF8.GetString(
-    [Convert]::FromBase64String('SHORTCUT_PAYLOAD')
-)
-$data = $json | ConvertFrom-Json
-$shell = New-Object -ComObject WScript.Shell
-$results = @()
-
-foreach ($item in $data.items) {
-    $source = [string]$item.source
-    $resolved = [string]$item.target
-    try {
-        $leaf = [IO.Path]::GetFileName($source)
-        if (!$leaf) { throw 'Source has no name' }
-
-        $base = [IO.Path]::GetFileNameWithoutExtension($leaf)
-        $target = Join-Path $data.destination ($base + '.lnk')
-        $created = $true
-        $number = 2
-        while (Test-Path -LiteralPath $target) {
-            $existing = $shell.CreateShortcut($target)
-            if ([string]::Equals(
-                $existing.TargetPath,
-                $resolved,
-                [StringComparison]::OrdinalIgnoreCase
-            )) { $created = $false; break }
-
-            $target = Join-Path $data.destination ($base + ' - Shortcut (' + $number + ').lnk')
-            $number++
-        }
-
-        if ($created) {
-            $shortcut = $shell.CreateShortcut($target)
-            $shortcut.TargetPath = $resolved
-            $shortcut.Save()
-        }
-        $results += @{ source = $source; target = $target; created = $created; success = $true }
-    } catch {
-        $results += @{ source = $source; success = $false; error = $_.Exception.Message }
-    }
-}
-
-ConvertTo-Json -InputObject @{ items = @($results) } -Compress
-"#;
-        let script = SCRIPT.replace("SHORTCUT_PAYLOAD", &encoded);
-        let encoded_script = script
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect::<Vec<_>>();
-        let encoded_script = base64_encode(&encoded_script);
-        let output = std::process::Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-EncodedCommand",
-                &encoded_script,
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
+        let links = ShellLinks::new();
         let mut report = OperationReport::default();
-        match output {
-            Ok(output) if output.status.success() => {
-                let results: serde_json::Value = match serde_json::from_slice(&output.stdout) {
-                    Ok(results) => results,
-                    Err(error) => {
-                        report.operation_error =
-                            Some(format!("Shortcut tool returned invalid results: {error}"));
-                        return report;
-                    }
-                };
-                let Some(results) = results.get("items").and_then(serde_json::Value::as_array)
-                else {
-                    report.operation_error = Some("Shortcut tool returned no item results".into());
-                    return report;
-                };
-                if results.len() != sources.len() {
-                    report.operation_error = Some(format!(
-                        "Shortcut tool reported {} result(s) for {} source(s)",
-                        results.len(),
-                        sources.len()
-                    ));
-                    return report;
+        for source in sources {
+            let Some(leaf) = source.file_name() else {
+                report
+                    .failures
+                    .push(format!("{}: source has no name", source.display()));
+                report.retry_paths.push(source.clone());
+                continue;
+            };
+            let base = Path::new(leaf)
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if base.is_empty() {
+                report
+                    .failures
+                    .push(format!("{}: source has no name", source.display()));
+                report.retry_paths.push(source.clone());
+                continue;
+            }
+
+            let resolved = shortcut_target_path(source);
+            let mut target = destination.join(format!("{base}.lnk"));
+            let mut created = true;
+            let mut number = 2;
+            while target.exists() {
+                if links.target(&target).is_some_and(|existing| {
+                    existing
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(resolved.as_str())
+                }) {
+                    created = false;
+                    break;
                 }
-                for (expected_source, result) in sources.iter().zip(results) {
-                    if result["source"].as_str() != Some(expected_source.to_string_lossy().as_ref())
-                        || result["success"].as_bool().is_none()
-                    {
-                        report.operation_error = Some(
-                            "Shortcut tool returned malformed or mismatched per-item results"
-                                .into(),
-                        );
-                        report.completed = 0;
-                        report.completed_items.clear();
-                        report.failures.clear();
-                        return report;
-                    }
-                    if result["success"].as_bool() == Some(true) {
-                        report.completed += 1;
-                        if result["created"].as_bool() == Some(true) {
-                            if let Some(target) = result["target"].as_str() {
-                                report
-                                    .completed_items
-                                    .push((expected_source.clone(), PathBuf::from(target)));
-                            }
-                        }
-                    } else {
-                        let source = result["source"].as_str().unwrap_or("item");
-                        let error = result["error"]
-                            .as_str()
-                            .unwrap_or("Shortcut creation failed");
-                        report.failures.push(format!("{source}: {error}"));
-                        report.retry_paths.push(expected_source.clone());
-                    }
+                target = destination.join(format!("{base} - Shortcut ({number}).lnk"));
+                number += 1;
+            }
+
+            if created {
+                if let Err(error) = links.create(&target, Path::new(&resolved)) {
+                    report
+                        .failures
+                        .push(format!("{}: {error}", source.display()));
+                    report.retry_paths.push(source.clone());
+                    continue;
                 }
             }
-            Ok(output) => {
-                report.operation_error = Some(format!(
-                    "PowerShell shortcut creation failed: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
-                ))
-            }
-            Err(error) => {
-                report.operation_error = Some(format!("Could not start PowerShell: {error}"))
+            report.completed += 1;
+            if created {
+                report.completed_items.push((source.clone(), target));
             }
         }
         report
@@ -431,11 +342,8 @@ pub(super) fn shortcut_target_path(path: &Path) -> String {
 
 #[cfg(all(test, windows))]
 pub(super) mod shortcut_fixture_tests {
-    use super::{base64_encode, create_shortcuts, rollback_setup_shortcut, set_setup_shortcut};
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
+    use super::{create_shortcuts, rollback_setup_shortcut, set_setup_shortcut};
     use std::time::{SystemTime, UNIX_EPOCH};
-    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
     #[test]
     fn shortcut_creation_preserves_unicode_targets_and_is_idempotent() {
@@ -462,29 +370,8 @@ pub(super) mod shortcut_fixture_tests {
             "creating a shortcut must preserve its source"
         );
 
-        let payload = base64_encode(&serde_json::to_vec(&link).unwrap());
-        let script = format!(
-            r#"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}')) | ConvertFrom-Json; $ws=New-Object -ComObject WScript.Shell; [Console]::Write($ws.CreateShortcut([string]$p).TargetPath)"#,
-            payload
-        );
-        let encoded_script = base64_encode(
-            &script
-                .encode_utf16()
-                .flat_map(u16::to_le_bytes)
-                .collect::<Vec<_>>(),
-        );
-        let output = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-EncodedCommand",
-                &encoded_script,
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let target = std::path::PathBuf::from(String::from_utf8(output.stdout).unwrap());
+        let links = crate::platform::win32::shell_link::ShellLinks::new();
+        let target = links.target(&link).expect("shortcut target reads back");
         assert_eq!(
             std::fs::canonicalize(target).unwrap(),
             std::fs::canonicalize(&source).unwrap()

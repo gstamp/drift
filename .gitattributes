@@ -1,1 +1,2 @@
 .githooks/* text eol=lf
+fixtures/settings_current.json text eol=lf
