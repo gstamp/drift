@@ -72,6 +72,74 @@ The first script creates a ZIP with the standalone executable. The installer scr
 
 The installer's optional tasks each pass one `--installer-enable-*` flag to `drift.exe`. Uninstalling runs `--installer-cleanup-shell`, which restores the Windows defaults for every shell hook.
 
+## Releasing
+
+A release is a merged bot pull request. [release-plz](https://release-plz.dev) runs on every push to `main` and keeps one release PR open. It bumps the version in `Cargo.toml`, updates `Cargo.lock` and writes the next entry in `CHANGELOG.md`. Merging that PR tags the commit `vX.Y.Z` and opens a draft GitHub Release. The tag starts `.github/workflows/release.yml`, which runs the checks, builds, packages, smoke-tests the installer, and attaches the artifacts to that draft. Publishing the draft is the final manual step.
+
+### One-time setup
+
+Do this once before the first release.
+
+1. **Create the starting tag.** release-plz counts changes from the latest version tag.
+   ```powershell
+   git tag -a v0.1.0 -m "Drift 0.1.0"
+   git push origin v0.1.0
+   ```
+2. **Let Actions open pull requests.** Settings → Actions → General → Workflow permissions → tick *Allow GitHub Actions to create and approve pull requests*.
+3. **Create the bot token.** A fine-grained personal access token on this repository with *Contents* and *Pull requests* read and write. Save it as `RELEASE_PLZ_TOKEN` under Settings → Secrets and variables → Actions.
+   It cannot be the default `GITHUB_TOKEN`: pull requests opened with that token do not run CI, and tags pushed with it do not start the release build, so nothing would happen.
+4. **Gate the release build.** Settings → Environments → `release` → add yourself as a required reviewer. Settings → Rules → Rulesets → new tag ruleset targeting `v*`, restricting creations, updates and deletions, with yourself as bypass.
+
+### Versioning
+
+release-plz reads the next version from the Conventional Commit subjects merged since the last tag. With squash merges, that is the PR title.
+
+| Commit subject starts with | Bump | Example |
+| --- | --- | --- |
+| `fix:` | patch | `0.4.0` → `0.4.1` |
+| `feat:` | minor | `0.4.0` → `0.5.0` |
+| `feat!:` or a `BREAKING CHANGE:` footer | major (minor while on `0.x`) | `0.4.0` → `1.0.0` (`0.4.0` → `0.5.0` before 1.0) |
+| `docs:`, `chore:`, `refactor:`, `test:`, `ci:` | no release | |
+
+While on `0.x`, both `feat:` and breaking changes bump the minor version (`features_always_increment_minor` in `release-plz.toml`). A release that changes the settings or session format still needs a migration; the version number alone does not protect saved layouts.
+
+### Cutting a release
+
+1. Check `main` is green.
+2. Wait for the release PR titled `chore: release ...` to appear after your last merge to `main`.
+3. Review it: the version fits the changes, the changelog reads well, and `Cargo.lock` is in the diff.
+4. Merge with **Create a merge commit**. Do not squash the release PR.
+5. The tag and draft release appear, and the Release workflow runs for 10–20 minutes. Approve the `release` environment deployment if it asks.
+6. Download the installer from the draft and test it (below).
+7. Publish the draft. That makes it the latest public release.
+
+### Testing a draft
+
+- Install it **over the previous release**. It should upgrade in place, not sit alongside it.
+- Tabs, layouts, bookmarks and recent locations are still there.
+- If the release changed the settings format, run the old version and change some settings first, then upgrade.
+- The draft asset filenames and the portable ZIP's `README.txt` show the new version. The app does not display its version yet.
+- The portable ZIP runs, and uninstalling restores Windows shell hooks.
+
+### Pre-releases
+
+Not automated yet. To ship one, set the version to `0.5.0-beta.1` in a hand-written PR and merge it. The release job tags that version and opens the draft marked as a pre-release (`git_release_type = "auto"`). Check the following release PR's version carefully: release-plz's pre-release version handling is limited.
+
+### Hotfixes and recovery
+
+| Situation | Action |
+| --- | --- |
+| Release PR has the wrong version | Close it. Add a commit with the right prefix and let it reopen. Never push to its branch. |
+| Build fails after the tag exists | Fix forward and release the next patch. Do not move or delete the tag. |
+| Draft is broken, nothing published | Delete the draft. The tag stays. Fix and release a patch. |
+| Published and broken | Mark it as a pre-release, then ship a patch. Never edit a published release's assets. |
+| Tag pushed, build did not start | The tag was not pushed with `RELEASE_PLZ_TOKEN`. |
+| No release PR appeared | Check the Release PR workflow run and `RELEASE_PLZ_TOKEN`. Also check there were release-worthy commits since the last tag. |
+
+Never reuse or move a version number. A bad release is replaced by the next patch.
+
+Releases are not code-signed yet, so Windows shows an unknown publisher warning.
+
 ## Project layout
 
 **App shell and UI**
@@ -120,6 +188,7 @@ The installer's optional tasks each pass one `--installer-enable-*` flag to `dri
 
 - `build.rs` compiles `assets/drift.rc` into the executable and checks icon coverage. `assets/` holds the app icons and cloud-provider icons.
 - `installer/drift.iss` is the Inno Setup script. `scripts/` holds the check, build, and packaging scripts.
+- `release-plz.toml` configures the release bot. `.github/workflows/` holds CI, the release PR workflow, and the tag-triggered Windows release build.
 - `fixtures/settings_current.json` is a settings fixture that the tests load.
 - `docs/features/` holds the feature trackers.
 - `vendor/gpui-pre-windows/` is a local patch of the GPUI Windows backend. Read its `DRIFT_PATCHES.md` before changing it.

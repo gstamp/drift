@@ -1,0 +1,68 @@
+name: Release PR
+
+# Runs release-plz on every push to main. It keeps one release PR up to date
+# with the next version bump, Cargo.lock and CHANGELOG.md. Merging that PR makes
+# the release job below tag the commit and open the draft GitHub Release.
+# See CONTRIBUTING.md, "Releasing".
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-plz-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-pr:
+    name: Update the release PR
+    # Only run in the upstream repository, not in forks.
+    if: github.repository_owner == 'gstamp'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # RELEASE_PLZ_TOKEN is a fine-grained personal access token. The default
+      # GITHUB_TOKEN is not used because pull requests opened with it do not
+      # run CI and tags pushed with it do not start the Release workflow.
+      - name: Update the release PR
+        uses: release-plz/action@v0.5
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}
+
+  release:
+    name: Tag the release and open its draft
+    if: github.repository_owner == 'gstamp'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Tag and release
+        uses: release-plz/action@v0.5
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}

@@ -1,0 +1,165 @@
+name: Release
+
+# Started by a version tag such as v0.2.0, which release-plz pushes when a
+# release PR is merged (or a maintainer pushes by hand for a pre-release).
+# Checks the tag against Cargo.toml, runs the full checks, builds and packages
+# Windows x64, smoke-tests the installer, and attaches the artifacts to the
+# draft GitHub Release that release-plz created. Publishing the draft is a
+# manual step. See CONTRIBUTING.md, "Releasing".
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Build Windows x64 release
+    runs-on: windows-latest
+    # The release environment holds the required reviewer and, later, signing
+    # credentials. Without protection rules it is created automatically.
+    environment: release
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check the tag matches Cargo.toml
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ($env:TAG -notmatch '^v(?<version>\d+\.\d+\.\d+(?:-(?:beta|rc)\.\d+)?)$') {
+              throw "Tag '$($env:TAG)' is not a release version like v0.2.0 or v0.2.0-beta.1."
+          }
+          $version = $Matches.version
+
+          $metadataJson = cargo metadata --no-deps --format-version 1
+          if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed.' }
+          $metadata = $metadataJson | ConvertFrom-Json
+          $package = $metadata.packages | Where-Object { $_.name -eq 'drift' } | Select-Object -First 1
+          if ($null -eq $package) { throw 'cargo metadata did not contain the drift package.' }
+          if ($package.version -ne $version) {
+              throw "Tag $($env:TAG) does not match Cargo.toml version $($package.version)."
+          }
+          "Releasing drift $version from $($env:TAG)." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Run checks and tests
+        run: pwsh -NoProfile -File scripts/check.ps1
+
+      # The packaging scripts build with --locked --offline. Fetch the locked
+      # dependencies first so the offline build has them on a cold runner.
+      - name: Fetch dependencies
+        run: cargo fetch --locked
+
+      - name: Package portable ZIP
+        run: pwsh -NoProfile -File scripts/package-portable-windows.ps1
+
+      - name: Package installer
+        run: pwsh -NoProfile -File scripts/package-installer-windows.ps1
+
+      # Install the built installer silently on the runner, compare the installed
+      # executable with the one that was built, then uninstall it again. The
+      # installer's optional shell tasks are off by default, so nothing is
+      # registered on the runner.
+      - name: Smoke test the installer
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $version = $env:TAG.TrimStart('v')
+          $installer = Join-Path $PWD "dist\drift-v$version-windows-x64-setup.exe"
+          $installed = Join-Path $env:LOCALAPPDATA 'Programs\Drift\drift.exe'
+          $uninstaller = Join-Path $env:LOCALAPPDATA 'Programs\Drift\unins000.exe'
+          $built = Join-Path $PWD 'target\release\drift.exe'
+
+          if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
+              throw "Installer not found: $installer"
+          }
+
+          $process = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($process.ExitCode -ne 0) {
+              throw "Installer failed with exit code $($process.ExitCode)."
+          }
+          if (-not (Test-Path -LiteralPath $installed -PathType Leaf)) {
+              throw "Installer did not create $installed."
+          }
+          $builtHash = (Get-FileHash -LiteralPath $built -Algorithm SHA256).Hash
+          $installedHash = (Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash
+          if ($builtHash -ne $installedHash) {
+              throw 'The installed drift.exe does not match target\release\drift.exe.'
+          }
+
+          if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
+              throw "Uninstaller not found: $uninstaller"
+          }
+          $process = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($process.ExitCode -ne 0) {
+              throw "Uninstaller failed with exit code $($process.ExitCode)."
+          }
+          $deadline = (Get-Date).AddSeconds(30)
+          while ((Test-Path -LiteralPath $installed) -and (Get-Date) -lt $deadline) {
+              Start-Sleep -Milliseconds 250
+          }
+          if (Test-Path -LiteralPath $installed) {
+              throw "Uninstall did not remove $installed."
+          }
+          'Installer installed and uninstalled cleanly.' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Write SHA256SUMS.txt
+        run: |
+          $files = Get-ChildItem -LiteralPath dist -File | Sort-Object Name
+          $lines = foreach ($file in $files) {
+              "$((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($file.Name)"
+          }
+          $lines | Set-Content -LiteralPath (Join-Path dist 'SHA256SUMS.txt') -Encoding ascii
+
+      # release-plz should already have opened the draft release with the
+      # changelog as its notes. If the workflow was started by a hand-pushed tag
+      # instead, create the draft now. Never upload to a published release:
+      # a broken release is replaced by the next patch version.
+      - name: Upload artifacts to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $releaseJson = gh release view $env:TAG --json isDraft 2>$null
+          $viewExit = $LASTEXITCODE
+          $ErrorActionPreference = 'Stop'
+
+          if ($viewExit -eq 0) {
+              $isDraft = ($releaseJson | ConvertFrom-Json).isDraft
+              if (-not $isDraft) {
+                  throw "Release $($env:TAG) is already published. Release the next version instead of reusing this one."
+              }
+          }
+          else {
+              $arguments = @('release', 'create', $env:TAG, '--draft', '--title', $env:TAG, '--generate-notes')
+              if ($env:TAG -match '-') { $arguments += '--prerelease' }
+              & gh @arguments
+              if ($LASTEXITCODE -ne 0) { throw "Could not create the draft release for $($env:TAG)." }
+          }
+
+          $assets = Get-ChildItem -LiteralPath dist -File | ForEach-Object { $_.FullName }
+          & gh release upload $env:TAG @assets --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Could not upload the release assets to $($env:TAG)." }
+
+          "Draft release ready: https://github.com/$env:GITHUB_REPOSITORY/releases/tag/$($env:TAG)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
