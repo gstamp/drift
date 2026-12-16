@@ -1047,3 +1047,38 @@ fn sidebar_edge_strip_takes_the_pointer_on_both_sides_and_respects_small_windows
     .unwrap();
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui_kit::test]
+fn first_launch_opens_the_system_drive_with_its_rows(cx: &mut TestAppContext) {
+    // A fresh install has no saved layout and no startup folder, so the first
+    // panel starts at the "Primary Disk (C:)" alias. It must land on the real
+    // C:\ listing, not an empty dataset keyed by the label.
+    let _config = isolated_config("first-launch-default-location");
+    let root = PathBuf::from("C:\\");
+    let mut users = fs::entry_for_parts(
+        "Users",
+        true,
+        0,
+        None,
+        None,
+        None,
+        crate::cloud_sync::CloudFileStatus::default(),
+    );
+    users.path = Some(root.join("Users"));
+    let (window, view) = tab_test_window(cx, Box::new(fs::MockBackend::seeded(&root, vec![users])));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let app = view.read(cx);
+        let panel = &app.panels[&PanelId::from(0)];
+        assert_eq!(panel.current, "C:\\");
+        assert_eq!(panel.current_path.as_deref(), Some(root.as_path()));
+        let names: Vec<_> = panel
+            .entries(&app.datasets)
+            .iter()
+            .map(|entry| entry.view.name.to_string())
+            .collect();
+        assert_eq!(names, ["Users"]);
+        assert!(panel.has_visible_entries(&app.datasets));
+    })
+    .unwrap();
+}

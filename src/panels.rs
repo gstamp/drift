@@ -622,11 +622,16 @@ impl PanelView {
                 }
             },
         );
+        // Key the panel the way `navigate` does. A sidebar label such as
+        // "Primary Disk (C:)" lists under its real path, so keeping the label
+        // would look up a dataset that is never filled.
+        let (start_key, start_path) = Self::canonical_key(start_key);
+        let start_key = start_key.as_str();
         let mut view = Self {
             tabs: crate::tabs::Tabs::restore(vec![start_key.to_string()], Vec::new(), tab_ids),
             active_tab: 0,
             current: start_key.to_string(),
-            current_path: None,
+            current_path: start_path,
             selection: Selection::new(),
             column_selection_parent: None,
             column_pending_first_item: None,
