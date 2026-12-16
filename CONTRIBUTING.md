@@ -88,7 +88,7 @@ Do this once before the first release.
 2. **Let Actions open pull requests.** Settings → Actions → General → Workflow permissions → tick *Allow GitHub Actions to create and approve pull requests*.
 3. **Create the bot token.** A fine-grained personal access token on this repository with *Contents* and *Pull requests* read and write. Save it as `RELEASE_PLZ_TOKEN` under Settings → Secrets and variables → Actions.
    It cannot be the default `GITHUB_TOKEN`: pull requests opened with that token do not run CI, and tags pushed with it do not start the release build, so nothing would happen.
-4. **Gate the release build.** Settings → Environments → `release` → add yourself as a required reviewer. Settings → Rules → Rulesets → new tag ruleset targeting `v*`, restricting creations, updates and deletions, with yourself as bypass.
+4. **Gate the release build.** Settings → Environments → `release` → add yourself as a required reviewer. Settings → Rules → Rulesets → new tag ruleset targeting `v*`, restricting creations, updates and deletions, with the repository admin role as bypass (release-plz pushes tags as you).
 
 ### Versioning
 
