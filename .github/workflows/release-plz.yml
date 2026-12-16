@@ -21,6 +21,10 @@ jobs:
     name: Update the release PR
     # Only run in the upstream repository, not in forks.
     if: github.repository_owner == 'gstamp'
+    # Run after the release job so this job sees the tag it just pushed.
+    # Without this, merging a release PR starts both jobs at once and the PR
+    # job can open a duplicate release PR for the version that was just tagged.
+    needs: release
     runs-on: ubuntu-latest
     permissions:
       contents: write
