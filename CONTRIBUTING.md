@@ -109,7 +109,7 @@ While on `0.x`, both `feat:` and breaking changes bump the minor version (`featu
 2. Wait for the release PR titled `chore: release ...` to appear after your last merge to `main`.
 3. Review it: the version fits the changes, the changelog reads well, and `Cargo.lock` is in the diff.
 4. Merge with **Create a merge commit**. Do not squash the release PR.
-5. The tag and draft release appear, and the Release workflow runs for 10–20 minutes. Approve the `release` environment deployment if it asks.
+5. The tag and draft release appear, and the Release workflow runs for 10–30 minutes (the first run is slowest). Approve the `release` environment deployment if it asks.
 6. Download the installer from the draft and test it (below).
 7. Publish the draft. That makes it the latest public release.
 
