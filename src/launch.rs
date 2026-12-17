@@ -144,9 +144,29 @@ pub fn parse_launch_args(args: impl IntoIterator<Item = OsString>) -> LaunchRequ
                 _ => {}
             }
         }
-        request.paths.push(absolute_launch_path(PathBuf::from(arg)));
+        request
+            .paths
+            .push(absolute_launch_path(repair_quoted_root(arg)));
     }
     request
+}
+
+/// Shell verbs pass `"%1"`. For a drive root that expands to `"C:\"`, and the
+/// command-line rules read `\"` as an escaped quote, so Drift receives `C:"`.
+/// No Windows path contains a quote, so a trailing one is that artifact.
+fn repair_quoted_root(arg: OsString) -> PathBuf {
+    let Some(text) = arg.to_str() else {
+        return PathBuf::from(arg);
+    };
+    let Some(trimmed) = text.strip_suffix('"') else {
+        return PathBuf::from(arg);
+    };
+    let bytes = trimmed.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        PathBuf::from(format!("{trimmed}\\"))
+    } else {
+        PathBuf::from(trimmed)
+    }
 }
 
 /// Resolve a launch argument against the directory that launched Drift. A
@@ -182,6 +202,16 @@ mod tests {
 
         let transfer = request(&["--tab-transfer-window"]);
         assert!(!should_forward_to_running_instance(&transfer));
+    }
+
+    #[test]
+    fn a_drive_root_quoted_by_a_shell_verb_opens_the_drive() {
+        // `"C:\"` from a `"%1"` verb reaches Drift as `C:"`.
+        let drive = request(&["--new-tab", "--shell-open", "C:\""]);
+        assert_eq!(drive.paths, vec![PathBuf::from(r"C:\")]);
+
+        let folder = request(&["--shell-open", r#"D:\Media""#]);
+        assert_eq!(folder.paths, vec![PathBuf::from(r"D:\Media")]);
     }
 
     #[test]
