@@ -31,8 +31,8 @@ WizardStyle=modern
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
-Name: "shellwine"; Description: "Use Drift for Win+E (runs a small background listener while enabled)"; GroupDescription: "Windows integration (all off unless you tick them):"; Flags: unchecked
-Name: "shellfolders"; Description: "Open folders in Drift instead of File Explorer"; GroupDescription: "Windows integration (all off unless you tick them):"; Flags: unchecked
+Name: "shellwine"; Description: "Use Drift for Win+E and the File Explorer button"; GroupDescription: "Windows integration (all off unless you tick them):"; Flags: unchecked
+Name: "shellfolders"; Description: "Open folders in Drift instead of File Explorer or another file manager"; GroupDescription: "Windows integration (all off unless you tick them):"; Flags: unchecked
 Name: "shellmenu"; Description: "Add 'Open in Drift' to folder right-click menus"; GroupDescription: "Windows integration (all off unless you tick them):"; Flags: unchecked
 Name: "shellpath"; Description: "Add Drift to PATH so you can run drift from a terminal"; GroupDescription: "Windows integration (all off unless you tick them):"; Flags: unchecked
 
@@ -45,7 +45,7 @@ Name: "{autodesktop}\Drift"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Parameters: "--installer-enable-path"; StatusMsg: "Adding Drift to PATH..."; Tasks: shellpath; Flags: runhidden waituntilterminated
-Filename: "{app}\{#AppExeName}"; Parameters: "--installer-enable-win-e"; StatusMsg: "Enabling Drift for Win+E..."; Tasks: shellwine; Flags: runhidden waituntilterminated
+Filename: "{app}\{#AppExeName}"; Parameters: "--installer-enable-win-e"; StatusMsg: "Using Drift for Win+E and File Explorer..."; Tasks: shellwine; Flags: runhidden waituntilterminated
 Filename: "{app}\{#AppExeName}"; Parameters: "--installer-enable-open-folders"; StatusMsg: "Opening folders in Drift..."; Tasks: shellfolders; Flags: runhidden waituntilterminated
 Filename: "{app}\{#AppExeName}"; Parameters: "--installer-enable-context-menu"; StatusMsg: "Adding folder menu entry..."; Tasks: shellmenu; Flags: runhidden waituntilterminated
 Filename: "{app}\{#AppExeName}"; Description: "Launch Drift"; Flags: postinstall nowait skipifsilent

@@ -115,23 +115,11 @@ pub fn set_hook(hook: Hook, enabled: bool) -> Result<(), ShellError> {
     }
 }
 
-pub fn run_win_e_listener() -> Result<(), ShellError> {
-    #[cfg(windows)]
-    {
-        windows_registry::run_win_e_listener()
-    }
-    #[cfg(not(windows))]
-    {
-        Ok(())
-    }
-}
-
 #[cfg(windows)]
 mod windows_registry {
     use super::{registry_value_is_still_owned, Hook, RegistryValueSnapshot, ShellError};
     use std::ffi::OsStr;
     use std::path::Path;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use winreg::enums::RegType;
     use winreg::enums::{
         HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_BINARY, REG_DWORD, REG_DWORD_BIG_ENDIAN,
@@ -141,9 +129,16 @@ mod windows_registry {
     use winreg::{RegKey, RegValue};
 
     const BACKUP_ROOT: &str = "Software\\Drift\\ShellIntegration\\Backups";
+    /// Signalled to stop the Win+E keyboard listener older versions ran.
     const LISTENER_STOP_EVENT: &str = "Local\\Drift.WinE.Stop";
-    const LISTENER_MUTEX: &str = "Local\\Drift.WinE.Listener";
-    static WIN_E_PRESSED: AtomicBool = AtomicBool::new(false);
+    /// Classes whose `open` verb opens a folder, with each one's backup slot
+    /// prefix. Folder covers clean installs. Directory and Drive come first
+    /// for real folders and drives, and other file managers register there.
+    const OPEN_FOLDER_CLASSES: [(&str, &str); 3] = [
+        ("Folder", ""),
+        ("Directory", "directory-"),
+        ("Drive", "drive-"),
+    ];
 
     fn hook_key(hook: Hook) -> &'static str {
         match hook {
@@ -523,59 +518,7 @@ mod windows_registry {
             .collect::<Result<Vec<_>, _>>()
             .map_err(registry_error)?;
         for slot in slots {
-            let backup = backup_root
-                .open_subkey_with_flags(&slot, KEY_READ)
-                .map_err(registry_error)?;
-            let key_path: String = backup.get_value("TargetKey").map_err(registry_error)?;
-            let name: String = backup.get_value("ValueName").map_err(registry_error)?;
-            let current = read_registry_snapshot(&key_path, &name)?;
-            let installed = read_backup_snapshot(
-                &backup,
-                "InstalledPresent",
-                "InstalledType",
-                "InstalledBytes",
-            )?;
-            if registry_value_is_still_owned(&current, installed.as_ref()) {
-                let original = read_backup_snapshot(&backup, "Present", "ValueType", "ValueBytes")?
-                    .ok_or_else(|| "Shell integration backup is incomplete".to_string())?;
-                write_registry_snapshot(&key_path, &name, &original)?;
-            } else if matches!(hook, Hook::AddToPath) && slot == "path" {
-                let original = read_backup_snapshot(&backup, "Present", "ValueType", "ValueBytes")?
-                    .ok_or_else(|| "Shell integration backup is incomplete".to_string())?;
-                let current_value = snapshot_reg_value(&current);
-                let original_value = snapshot_reg_value(&original);
-                let current_text = current_value.as_ref().map(value_text);
-                let original_text = original_value.as_ref().map(value_text).unwrap_or_default();
-                if let Some(exe_dir) = exe_path()?.parent() {
-                    let dir_text = exe_dir.to_string_lossy();
-                    let was_present_before = std::env::split_paths(OsStr::new(&original_text))
-                        .any(|item| item.to_string_lossy().eq_ignore_ascii_case(&dir_text));
-                    let was_installed = installed
-                        .as_ref()
-                        .and_then(snapshot_reg_value)
-                        .is_some_and(|value| {
-                            std::env::split_paths(OsStr::new(&value_text(&value)))
-                                .any(|item| item.to_string_lossy().eq_ignore_ascii_case(&dir_text))
-                        });
-                    if !was_present_before && was_installed {
-                        let Some(current_text) = current_text.as_deref() else {
-                            continue;
-                        };
-                        let updated = path_without_entry(current_text, exe_dir)?;
-                        if updated == current_text {
-                            continue;
-                        }
-                        let value_type = current_value
-                            .as_ref()
-                            .map_or(REG_EXPAND_SZ, |value| value.vtype.clone());
-                        write_registry_snapshot(
-                            &key_path,
-                            &name,
-                            &snapshot_value(Some(&string_value(&updated, value_type))),
-                        )?;
-                    }
-                }
-            }
+            restore_slot(&backup_root, hook, &slot)?;
         }
         drop(backup_root);
         root()
@@ -586,7 +529,10 @@ mod windows_registry {
                 "Software\\Classes\\CLSID\\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\\shell\\opennewwindow\\command",
             );
         } else if matches!(hook, Hook::OpenFolders) {
-            remove_empty_key("Software\\Classes\\Folder\\shell\\open\\command");
+            for (class, _) in OPEN_FOLDER_CLASSES {
+                remove_empty_key(&format!("Software\\Classes\\{class}\\shell\\open\\command"));
+                remove_empty_key(&format!("Software\\Classes\\{class}\\shell\\open"));
+            }
         } else if matches!(hook, Hook::ContextMenu) {
             remove_empty_key("Software\\Classes\\Directory\\shell\\Drift.Open\\command");
             remove_empty_key("Software\\Classes\\Directory\\shell\\Drift.Open");
@@ -599,6 +545,83 @@ mod windows_registry {
         }
         notify_shell();
         Ok(())
+    }
+
+    /// Puts one backed-up value back, if it still holds what Drift wrote.
+    fn restore_slot(backup_root: &RegKey, hook: Hook, slot: &str) -> Result<(), ShellError> {
+        let backup = backup_root
+            .open_subkey_with_flags(slot, KEY_READ)
+            .map_err(registry_error)?;
+        let key_path: String = backup.get_value("TargetKey").map_err(registry_error)?;
+        let name: String = backup.get_value("ValueName").map_err(registry_error)?;
+        let current = read_registry_snapshot(&key_path, &name)?;
+        let installed = read_backup_snapshot(
+            &backup,
+            "InstalledPresent",
+            "InstalledType",
+            "InstalledBytes",
+        )?;
+        if registry_value_is_still_owned(&current, installed.as_ref()) {
+            let original = read_backup_snapshot(&backup, "Present", "ValueType", "ValueBytes")?
+                .ok_or_else(|| "Shell integration backup is incomplete".to_string())?;
+            write_registry_snapshot(&key_path, &name, &original)?;
+        } else if matches!(hook, Hook::AddToPath) && slot == "path" {
+            let original = read_backup_snapshot(&backup, "Present", "ValueType", "ValueBytes")?
+                .ok_or_else(|| "Shell integration backup is incomplete".to_string())?;
+            let current_value = snapshot_reg_value(&current);
+            let original_value = snapshot_reg_value(&original);
+            let current_text = current_value.as_ref().map(value_text);
+            let original_text = original_value.as_ref().map(value_text).unwrap_or_default();
+            if let Some(exe_dir) = exe_path()?.parent() {
+                let dir_text = exe_dir.to_string_lossy();
+                let was_present_before = std::env::split_paths(OsStr::new(&original_text))
+                    .any(|item| item.to_string_lossy().eq_ignore_ascii_case(&dir_text));
+                let was_installed =
+                    installed
+                        .as_ref()
+                        .and_then(snapshot_reg_value)
+                        .is_some_and(|value| {
+                            std::env::split_paths(OsStr::new(&value_text(&value)))
+                                .any(|item| item.to_string_lossy().eq_ignore_ascii_case(&dir_text))
+                        });
+                if !was_present_before && was_installed {
+                    let Some(current_text) = current_text.as_deref() else {
+                        return Ok(());
+                    };
+                    let updated = path_without_entry(current_text, exe_dir)?;
+                    if updated == current_text {
+                        return Ok(());
+                    }
+                    let value_type = current_value
+                        .as_ref()
+                        .map_or(REG_EXPAND_SZ, |value| value.vtype.clone());
+                    write_registry_snapshot(
+                        &key_path,
+                        &name,
+                        &snapshot_value(Some(&string_value(&updated, value_type))),
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Restores one slot of a hook that is staying on and forgets its backup.
+    /// Used when a newer Drift stops writing a value an older one wrote.
+    fn release_slot(hook: Hook, slot: &str) -> Result<(), ShellError> {
+        let backup_path = format!("{BACKUP_ROOT}\\{}", hook_key(hook));
+        let backup_root = match root().open_subkey_with_flags(&backup_path, KEY_READ | KEY_WRITE) {
+            Ok(key) => key,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(registry_error(error)),
+        };
+        match backup_root.open_subkey_with_flags(slot, KEY_READ) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(registry_error(error)),
+        }
+        restore_slot(&backup_root, hook, slot)?;
+        backup_root.delete_subkey_all(slot).map_err(registry_error)
     }
 
     fn remove_empty_key(path: &str) {
@@ -663,26 +686,34 @@ mod windows_registry {
                     "DelegateExecute",
                     Some(string_value("", REG_SZ)),
                 )?;
-                set_owned(
-                    hook,
-                    "run",
-                    "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                    "DriftWinE",
-                    Some(string_value(
-                        &format!("{} --win-e-listener", quote_exe(&exe)),
-                        REG_SZ,
-                    )),
-                )?;
+                // Windows' own Win+E handler runs the command above, so the
+                // keyboard-hook listener older versions started at sign-in is
+                // no longer needed. Remove its Run entry and stop it.
+                release_slot(hook, "run")?;
+                stop_win_e_listener();
             }
             Hook::OpenFolders => {
-                let key = "Software\\Classes\\Folder\\shell\\open\\command";
-                set_command(
-                    hook,
-                    "command",
-                    key,
-                    &format!("{} --new-tab --shell-open \"%1\"", quote_exe(&exe)),
-                )?;
-                set_owned(hook, "delegate", key, "DelegateExecute", None)?;
+                for (class, slot_prefix) in OPEN_FOLDER_CLASSES {
+                    let key = format!("Software\\Classes\\{class}\\shell\\open\\command");
+                    set_command(
+                        hook,
+                        &format!("{slot_prefix}command"),
+                        &key,
+                        &format!("{} --new-tab --shell-open \"%1\"", quote_exe(&exe)),
+                    )?;
+                    // HKCR merges HKCU and HKLM values. Deleting
+                    // DelegateExecute here leaves HKLM's Explorer delegate
+                    // showing through, and Windows runs that delegate instead
+                    // of the command above. An empty value hides it, as the
+                    // Win+E key does.
+                    set_owned(
+                        hook,
+                        &format!("{slot_prefix}delegate"),
+                        &key,
+                        "DelegateExecute",
+                        Some(string_value("", REG_SZ)),
+                    )?;
+                }
             }
             Hook::ContextMenu => {
                 let entries = [
@@ -754,165 +785,8 @@ mod windows_registry {
                 notify_shell();
             }
         }
-        if matches!(hook, Hook::WinE) {
-            if let Err(error) = start_win_e_listener(&exe) {
-                stop_win_e_listener();
-                let _ = restore(hook);
-                return Err(error);
-            }
-        }
         notify_shell();
         Ok(())
-    }
-
-    pub(super) fn run_win_e_listener() -> Result<(), ShellError> {
-        use windows_sys::Win32::Foundation::{
-            CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, WAIT_OBJECT_0,
-        };
-        use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, SetWindowsHookExW,
-            TranslateMessage, UnhookWindowsHookEx, MSG, PM_REMOVE, QS_ALLINPUT, WH_KEYBOARD_LL,
-        };
-
-        let event_name: Vec<u16> = LISTENER_STOP_EVENT.encode_utf16().chain(Some(0)).collect();
-        let mutex_name: Vec<u16> = LISTENER_MUTEX.encode_utf16().chain(Some(0)).collect();
-        // SAFETY: event_name is NUL-terminated and lives for the call. A null result is checked below before the handle is used.
-        let stop_event = unsafe { CreateEventW(std::ptr::null(), 1, 0, event_name.as_ptr()) };
-        if stop_event.is_null() {
-            return Err("Could not create the Win+E listener stop event".into());
-        }
-        // SAFETY: mutex_name is NUL-terminated and lives for the call. A null result is checked below, and the stop event above is then closed on that failure path.
-        let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr()) };
-        if mutex.is_null() {
-            // SAFETY: stop_event is the handle CreateEventW returned above. It is closed once on this failure path, because the mutex could not be created.
-            unsafe { CloseHandle(stop_event) };
-            return Err("Could not create the Win+E listener mutex".into());
-        }
-        // SAFETY: GetLastError is read straight after CreateMutexW on this thread, which reports whether the listener was already running.
-        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-            // SAFETY: mutex and stop_event are the handles created above. The listener already runs elsewhere, so both copies are closed once here.
-            unsafe {
-                CloseHandle(mutex);
-                CloseHandle(stop_event);
-            }
-            return Ok(());
-        }
-        // SAFETY: win_e_keyboard_hook is an unsafe extern system function with the hook signature. A null module asks for the current process, and the hook is unhooked below.
-        let hook = unsafe {
-            SetWindowsHookExW(
-                WH_KEYBOARD_LL,
-                Some(win_e_keyboard_hook),
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        if hook.is_null() {
-            // SAFETY: hook is the handle SetWindowsHookExW returned. It is checked for null before use, and the mutex and stop event are closed once on this failure path.
-            unsafe {
-                CloseHandle(mutex);
-                CloseHandle(stop_event);
-            }
-            return Err("Windows refused the Win+E keyboard hook".into());
-        }
-        loop {
-            let result =
-                // SAFETY: stop_event is a live event handle. The array is one handle, and the timeout is infinite, so the call only returns when an object signals.
-                unsafe { MsgWaitForMultipleObjects(1, &stop_event, 0, u32::MAX, QS_ALLINPUT) };
-            if result == WAIT_OBJECT_0 {
-                break;
-            }
-            if result != WAIT_OBJECT_0 + 1 {
-                break;
-            }
-            let mut message = MSG::default();
-            // SAFETY: message is a live MSG out-parameter. PeekMessageW writes only into it.
-            while unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0
-            {
-                // SAFETY: message was filled by PeekMessageW above, and the translate and dispatch calls only read it.
-                unsafe {
-                    TranslateMessage(&message);
-                    DispatchMessageW(&message);
-                }
-            }
-        }
-        // SAFETY: hook is the handle from SetWindowsHookExW and is unhooked once here. mutex is the handle from CreateMutexW and is closed once here.
-        unsafe {
-            UnhookWindowsHookEx(hook);
-            CloseHandle(mutex);
-            CloseHandle(stop_event);
-        }
-        Ok(())
-    }
-
-    unsafe extern "system" fn win_e_keyboard_hook(code: i32, message: usize, data: isize) -> isize {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-            GetAsyncKeyState, VK_E, VK_LWIN, VK_RWIN,
-        };
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            KBDLLHOOKSTRUCT, LLKHF_INJECTED, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
-        };
-        if code >= 0 && data != 0 {
-            // SAFETY: data is the lParam the low-level keyboard hook receives. For WH_KEYBOARD_LL, it points to a KBDLLHOOKSTRUCT that is valid for the duration of this callback.
-            let key = unsafe { &*(data as *const KBDLLHOOKSTRUCT) };
-            if (message as u32 == WM_KEYUP || message as u32 == WM_SYSKEYUP)
-                && key.vkCode == VK_E as u32
-            {
-                WIN_E_PRESSED.store(false, Ordering::Relaxed);
-            } else if (message as u32 == WM_KEYDOWN || message as u32 == WM_SYSKEYDOWN)
-                && key.vkCode == VK_E as u32
-                && key.flags & LLKHF_INJECTED == 0
-                // SAFETY: GetAsyncKeyState takes a virtual key code and reads the current key state, with no pointers.
-                && (unsafe { GetAsyncKeyState(VK_LWIN as i32) } < 0
-                    // SAFETY: GetAsyncKeyState takes a virtual key code and reads the current key state, with no pointers.
-                    || unsafe { GetAsyncKeyState(VK_RWIN as i32) } < 0)
-                && !WIN_E_PRESSED.swap(true, Ordering::Relaxed)
-            {
-                std::thread::spawn(|| {
-                    use std::os::windows::process::CommandExt;
-                    let Ok(exe) = std::env::current_exe() else {
-                        return;
-                    };
-                    let _ = std::process::Command::new(exe)
-                        .args(["--new-window", "--shell-open"])
-                        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
-                        .spawn();
-                });
-                return 1;
-            }
-        }
-        // SAFETY: CallNextHookEx passes the hook arguments through unchanged. A null hook handle is accepted by this call.
-        unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::CallNextHookEx(
-                std::ptr::null_mut(),
-                code,
-                message,
-                data,
-            )
-        }
-    }
-
-    fn start_win_e_listener(exe: &Path) -> Result<(), ShellError> {
-        use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{CreateEventW, ResetEvent, CREATE_NO_WINDOW};
-        let event_name: Vec<u16> = LISTENER_STOP_EVENT.encode_utf16().chain(Some(0)).collect();
-        // SAFETY: event_name is NUL-terminated and lives for the call. A null result is checked below before use.
-        let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, event_name.as_ptr()) };
-        if event.is_null() {
-            return Err("Could not prepare the Win+E listener stop event".into());
-        }
-        // SAFETY: event is the handle from CreateEventW checked above. It is reset and closed once here.
-        unsafe {
-            ResetEvent(event);
-            CloseHandle(event);
-        }
-        std::process::Command::new(exe)
-            .arg("--win-e-listener")
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map(|_| ())
-            .map_err(registry_error)
     }
 
     fn stop_win_e_listener() {

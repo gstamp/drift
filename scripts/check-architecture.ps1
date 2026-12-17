@@ -133,7 +133,7 @@ try {
         'src/preview.rs' = 1
         'src/setup.rs' = 1
         'src/shell_icons.rs' = 11
-        'src/shell_integration.rs' = 22
+        'src/shell_integration.rs' = 3
         'src/shell_previews.rs' = 6
         'src/shell_worker.rs' = 2
         'src/shortcut_links.rs' = 1

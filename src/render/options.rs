@@ -233,7 +233,7 @@ impl Drift {
         let hooks = [
             (
                 shell_integration::Hook::WinE,
-                "Use Drift for Win+E",
+                "Use Drift for Win+E and File Explorer",
                 self.settings.windows_shell.win_e,
             ),
             (
@@ -1367,7 +1367,7 @@ impl Drift {
                     .pb_1()
                     .text_xs()
                     .text_color(text_faint(palette))
-                    .child("Win+E uses a small background listener while enabled."),
+                    .child("The Win+E option also makes the File Explorer button open Drift."),
             )
             .child(
                 div()

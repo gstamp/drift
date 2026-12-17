@@ -60,7 +60,7 @@ Every command is in the command palette (Ctrl+Shift+P), including the colour sch
 
 1. Download `drift-v<version>-windows-x64-setup.exe` from the Releases page.
 2. Run the installer. It installs for your user account only, so it does not ask for administrator rights.
-3. Optionally, tick any Windows integrations you want. They are all off by default, and you can change them later in Drift's Options screen. Choosing Win+E runs a small background listener while it is on. Uninstalling Drift restores the Windows defaults for these integrations.
+3. Optionally, tick any Windows integrations you want. They are all off by default, and you can change them later in Drift's Options screen. Choosing Win+E also makes the taskbar and Start menu File Explorer buttons open Drift. Uninstalling Drift restores the Windows defaults for these integrations.
 
 Drift runs on 64-bit Windows 10 and Windows 11.
 

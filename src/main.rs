@@ -2125,8 +2125,9 @@ fn main() {
         }
         return;
     }
+    // Older versions started a Win+E keyboard listener at sign-in. Windows now
+    // handles Win+E through the registry, so a leftover Run entry just exits.
     if args.iter().any(|arg| arg == "--win-e-listener") {
-        let _ = shell_integration::run_win_e_listener();
         return;
     }
     // Compatibility mode can hide Cloud Files placeholder attributes from

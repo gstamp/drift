@@ -233,6 +233,14 @@ impl Drift {
     }
 
     pub(super) fn apply_persisted_shell_integrations(&mut self) {
+        // Applying writes this exe's path into the user's Win+E, folder and
+        // Run registrations. A development build would point them at
+        // target\debug\drift.exe, which is killed and rebuilt often, so
+        // Win+E then opens nothing. Development builds change these only
+        // when toggled in Settings.
+        if cfg!(debug_assertions) {
+            return;
+        }
         self.chrome.status_message = shell_integration::apply_all(&self.settings.windows_shell)
             .err()
             .map(|error| error.to_string());
