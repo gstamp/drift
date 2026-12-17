@@ -21,6 +21,9 @@ raw-window-handle = "0.6"
 zip = { version = "8.6", default-features = false, features = ["deflate", "deflate64", "bzip2", "zstd", "lzma", "xz", "ppmd"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 gix = { version = "0.89", default-features = false, features = ["status", "blob-diff", "parallel", "sha1"] }
+# WebDAV client. TLS goes through native-tls (SChannel on Windows) with the OS
+# root store, so no rustls, ring or bundled root certificates are built in.
+ureq = { version = "3.5.2", default-features = false, features = ["native-tls-no-default", "gzip"] }
 
 [target.'cfg(windows)'.dependencies]
 # Patched to vendor/gpui-pre-windows; read for OLE drag state.
@@ -29,6 +32,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Credentials",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_LibraryLoader",

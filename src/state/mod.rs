@@ -15,6 +15,7 @@ pub(crate) mod pickers;
 pub(crate) mod previews;
 pub(crate) mod rename;
 pub(crate) mod search;
+pub(crate) mod servers;
 pub(crate) mod session;
 pub(crate) mod settings_ui;
 pub(crate) mod shell_assets;

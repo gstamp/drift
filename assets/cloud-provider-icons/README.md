@@ -11,3 +11,7 @@
 
 The source projects do not grant trademark rights. The icons identify the
 cloud provider associated with each registered sync root.
+
+`nextcloud.svg` is Drift's own drawing for Nextcloud server accounts: three
+linked rings, tinted Nextcloud blue where it is drawn. It is a generic shape, not the Nextcloud
+logo, and is distributed with Drift under its license.

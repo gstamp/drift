@@ -190,10 +190,7 @@ fn load_for_request(
         PreviewSource::Portable(target) => {
             let is_image = key.image_target.is_some();
             if !is_image && !supports_text(name) {
-                Err(
-                    "This file type cannot be previewed directly from a portable device yet."
-                        .into(),
-                )
+                Err(PORTABLE_UNSUPPORTED.into())
             } else {
                 let max_bytes = if is_image {
                     MAX_PORTABLE_IMAGE_BYTES
@@ -366,6 +363,10 @@ fn load_preview(path: &Path, name: &str) -> Result<PreviewContent, PreviewError>
     }
 }
 
+/// Said for a phone's or a server's file that Drift can't preview in place.
+const PORTABLE_UNSUPPORTED: &str =
+    "This file type can't be previewed from here yet. Copy it to the PC to open it.";
+
 fn load_portable_preview(
     name: &str,
     bytes: &[u8],
@@ -374,7 +375,7 @@ fn load_portable_preview(
 ) -> Result<PreviewContent, PreviewError> {
     if let Some(target) = image_target {
         if truncated {
-            return Err("This portable image is too large to preview (maximum 32 MB).".into());
+            return Err("This image is too large to preview from here (maximum 32 MB).".into());
         }
         return load_sized_image_preview_bytes(bytes, target);
     }
@@ -388,7 +389,7 @@ fn load_portable_preview(
             &format!("Source code · {language}"),
         ),
         Some(FileType::Pdf | FileType::Docx | FileType::Document) | None => {
-            Err("This file type cannot be previewed directly from a portable device yet.".into())
+            Err(PORTABLE_UNSUPPORTED.into())
         }
     }
 }

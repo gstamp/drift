@@ -132,7 +132,68 @@ pub(super) fn remap_listing_refresh_states(
     }
 }
 
+/// The server path moves in finished file-history items: renames and moves
+/// on a server, in the direction they now stand.
+pub(super) fn server_path_moves(
+    items: &[file_history::FileHistoryItem],
+    applied: &[bool],
+) -> Vec<crate::webdav::ServerPathMove> {
+    items
+        .iter()
+        .zip(applied)
+        .filter_map(|(item, applied)| match item {
+            file_history::FileHistoryItem::Portable(change) => change.server_path_move(*applied),
+            _ => None,
+        })
+        .collect()
+}
+
 impl Drift {
+    /// Point every remembered location at or below a renamed or moved
+    /// server item at its new path: panels, tabs, history, selections,
+    /// recents and bookmarks.
+    pub(super) fn remap_server_locations(&mut self, moves: &[crate::webdav::ServerPathMove]) {
+        if moves.is_empty() {
+            return;
+        }
+        let remap_key = |key: &str| moves.iter().find_map(|change| change.remap_key(key));
+        for panel in self.panels.values_mut() {
+            if let Some(key) = remap_key(&panel.current) {
+                panel.current = key;
+            }
+            for history in &mut panel.history.entries {
+                if let Some(key) = remap_key(history) {
+                    *history = key;
+                }
+            }
+            panel.tabs.remap_paths(remap_key);
+            let remap_location = |location: &Location| match location {
+                Location::Portable(item) => Location::Portable(
+                    moves
+                        .iter()
+                        .find_map(|change| change.remap(item))
+                        .unwrap_or_else(|| item.clone()),
+                ),
+                other => other.clone(),
+            };
+            let items: Vec<Location> = panel.selection.items().iter().map(remap_location).collect();
+            let anchor = panel.selection.anchor().map(remap_location);
+            panel.selection.replace(items, anchor);
+        }
+        for values in [
+            &mut self.settings.bookmarks,
+            &mut self.settings.recents,
+            &mut self.settings.recent_items,
+        ] {
+            for value in values.iter_mut() {
+                if let Some(key) = remap_key(value) {
+                    *value = key;
+                }
+            }
+        }
+        self.save_settings();
+    }
+
     #[cfg(test)]
     pub(super) fn remap_paths_after_moves(&mut self, moves: &[(PathBuf, PathBuf)]) {
         let moves = PathMoveIndex::new(moves);

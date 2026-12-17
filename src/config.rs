@@ -1149,6 +1149,11 @@ impl ConfigStore {
     pub fn layouts_path(&self) -> PathBuf {
         self.dir.join("layouts.json")
     }
+
+    /// Server (WebDAV and Nextcloud) accounts. Passwords are not stored here.
+    pub fn server_accounts_path(&self) -> PathBuf {
+        self.dir.join("servers.json")
+    }
 }
 
 /// Folder holding settings.json and layouts.json.

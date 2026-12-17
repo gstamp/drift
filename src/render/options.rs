@@ -278,6 +278,82 @@ impl Drift {
             })
             .collect();
 
+        // Server accounts, each with a sign-out button. Adding one opens the
+        // same dialog as the sidebar.
+        let server_rows: Vec<AnyElement> = self
+            .servers
+            .manager
+            .accounts()
+            .into_iter()
+            .map(|account| {
+                let device_id = account.device_id();
+                let kind = match account.kind {
+                    crate::webdav::accounts::AccountKind::Nextcloud => {
+                        portable_devices::DeviceKind::Nextcloud
+                    }
+                    crate::webdav::accounts::AccountKind::Webdav => {
+                        portable_devices::DeviceKind::WebDav
+                    }
+                };
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py(px(4.0))
+                    .mx_1()
+                    .rounded_md()
+                    .hover(|style| style.bg(bg_hover(palette)))
+                    .child(super::server_ui::server_icon(kind).small())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(text_main(palette))
+                                    .child(account.display_name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(text_faint(palette))
+                                    .child(format!(
+                                        "{}  ·  {}",
+                                        account.server_url, account.login_name
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "options-server-remove-{}",
+                                account.id
+                            )))
+                            .test_support()
+                            .px_2()
+                            .py(px(2.0))
+                            .rounded_md()
+                            .text_xs()
+                            .text_color(danger())
+                            .cursor_pointer()
+                            .hover(|style| style.bg(bg_hover(palette)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ask_remove_server(&device_id, cx);
+                            }))
+                            .child("Sign out"),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let no_servers = server_rows.is_empty();
+
         let mut shell_action_rows = Vec::new();
         for action in &self.settings.shell_actions {
             let action_id = action.id;
@@ -1313,6 +1389,36 @@ impl Drift {
                             })
                             .into_any_element()
                     })),
+            )
+            .child(options_section("Servers", palette))
+            .when(no_servers, |element| {
+                element.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .text_xs()
+                        .text_color(text_faint(palette))
+                        .child("No servers yet. Nextcloud and WebDAV servers show under Cloud Storage."),
+                )
+            })
+            .children(server_rows)
+            .child(
+                div().flex().flex_row().px_3().py_1().child(
+                    div()
+                        .id("options-server-add")
+                        .test_support()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(accent(palette))
+                        .text_xs()
+                        .text_color(rgb(0xffffff))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_add_server(None, window, cx);
+                        }))
+                        .child("Add server…"),
+                ),
             )
             .child(options_section("Windows integration", palette))
             .child(

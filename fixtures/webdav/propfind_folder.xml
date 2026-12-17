@@ -1,0 +1,119 @@
+<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:s="http://sabredav.org/ns" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">
+  <d:response>
+    <d:href>/remote.php/dav/files/jane/Photos/</d:href>
+    <d:propstat>
+      <d:prop>
+        <d:getlastmodified>Wed, 16 Dec 2026 09:05:33 GMT</d:getlastmodified>
+        <d:resourcetype><d:collection/></d:resourcetype>
+        <d:getetag>"6760a8bd1f2a4"</d:getetag>
+        <oc:fileid>00000100ocabc</oc:fileid>
+        <oc:permissions>RGDNVCK</oc:permissions>
+        <oc:size>3036221</oc:size>
+        <d:quota-available-bytes>5000000000</d:quota-available-bytes>
+        <d:quota-used-bytes>1234567</d:quota-used-bytes>
+      </d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status>
+    </d:propstat>
+    <d:propstat>
+      <d:prop>
+        <d:getcontentlength/>
+        <d:getcontenttype/>
+      </d:prop>
+      <d:status>HTTP/1.1 404 Not Found</d:status>
+    </d:propstat>
+  </d:response>
+  <d:response>
+    <d:href>/remote.php/dav/files/jane/Photos/Holiday%202024/</d:href>
+    <d:propstat>
+      <d:prop>
+        <d:getlastmodified>Wed, 16 Dec 2026 09:05:33 GMT</d:getlastmodified>
+        <d:resourcetype><d:collection/></d:resourcetype>
+        <d:getetag>"6760a8bd1f2a5"</d:getetag>
+        <oc:fileid>00000123ocabc</oc:fileid>
+        <oc:permissions>RGDNVCK</oc:permissions>
+        <oc:size>987654</oc:size>
+        <d:quota-available-bytes>5000000000</d:quota-available-bytes>
+        <d:quota-used-bytes>987654</d:quota-used-bytes>
+      </d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status>
+    </d:propstat>
+    <d:propstat>
+      <d:prop>
+        <d:getcontentlength/>
+        <d:getcontenttype/>
+      </d:prop>
+      <d:status>HTTP/1.1 404 Not Found</d:status>
+    </d:propstat>
+  </d:response>
+  <d:response>
+    <d:href>/remote.php/dav/files/jane/Photos/a%20b.jpg</d:href>
+    <d:propstat>
+      <d:prop>
+        <d:getlastmodified>Wed, 16 Dec 2026 09:05:33 GMT</d:getlastmodified>
+        <d:getcontentlength>2048</d:getcontentlength>
+        <d:getcontenttype>image/jpeg</d:getcontenttype>
+        <d:resourcetype/>
+        <d:getetag>"5f2b7c"</d:getetag>
+        <oc:fileid>00000124ocabc</oc:fileid>
+        <oc:permissions>RGDNVW</oc:permissions>
+        <oc:size>2048</oc:size>
+      </d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status>
+    </d:propstat>
+    <d:propstat>
+      <d:prop>
+        <d:quota-available-bytes/>
+        <d:quota-used-bytes/>
+      </d:prop>
+      <d:status>HTTP/1.1 404 Not Found</d:status>
+    </d:propstat>
+  </d:response>
+  <d:response>
+    <d:href>/remote.php/dav/files/jane/Photos/100%25%20%231%20%2B%20more%20%26%20less%3F.txt</d:href>
+    <d:propstat>
+      <d:prop>
+        <d:getlastmodified>Tue, 15 Dec 2026 23:59:59 GMT</d:getlastmodified>
+        <d:getcontentlength>5</d:getcontentlength>
+        <d:getcontenttype>text/plain</d:getcontenttype>
+        <d:resourcetype/>
+      </d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status>
+    </d:propstat>
+  </d:response>
+  <d:response>
+    <d:href>/remote.php/dav/files/jane/Photos/%e7%9b%b8%e7%89%87%20%f0%9f%93%b7.heic</d:href>
+    <d:propstat>
+      <d:prop>
+        <d:getcontentlength>1</d:getcontentlength>
+        <d:resourcetype/>
+      </d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status>
+    </d:propstat>
+  </d:response>
+  <d:response>
+    <d:href>/remote.php/dav/files/jane/Photos/no-props.bin</d:href>
+    <d:propstat>
+      <d:prop>
+        <d:resourcetype/>
+      </d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status>
+    </d:propstat>
+    <d:propstat>
+      <d:prop>
+        <d:getlastmodified/>
+        <d:getcontentlength/>
+        <d:getcontenttype/>
+        <oc:size/>
+      </d:prop>
+      <d:status>HTTP/1.1 404 Not Found</d:status>
+    </d:propstat>
+  </d:response>
+  <d:response>
+    <d:href>/remote.php/dav/files/someone-else/elsewhere.txt</d:href>
+    <d:propstat>
+      <d:prop><d:resourcetype/></d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status>
+    </d:propstat>
+  </d:response>
+</d:multistatus>

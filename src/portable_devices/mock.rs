@@ -70,6 +70,7 @@ impl MockBackend {
                 id: DEVICE_ID.into(),
                 name: "Pixel 9a".into(),
                 manufacturer: Some("Google".into()),
+                kind: super::DeviceKind::Portable,
             },
             plugged: true,
             locked: false,
@@ -499,7 +500,7 @@ impl PortableSession for MockSession {
         Ok(())
     }
 
-    fn rename(&mut self, object_id: &str, name: &str) -> Result<(), PortableError> {
+    fn rename(&mut self, object_id: &str, name: &str) -> Result<String, PortableError> {
         let mut state = self.state();
         Self::writable(&state)?;
         if !state.rename_supported {
@@ -513,10 +514,10 @@ impl PortableSession for MockSession {
             .get_mut(object_id)
             .ok_or_else(|| PortableError::new(PortableErrorKind::NotFound, "No such item"))?;
         object.name = name.into();
-        Ok(())
+        Ok(object_id.to_string())
     }
 
-    fn move_object(&mut self, object_id: &str, destination: &str) -> Result<(), PortableError> {
+    fn move_object(&mut self, object_id: &str, destination: &str) -> Result<String, PortableError> {
         let mut state = self.state();
         Self::writable(&state)?;
         if !state.caps.move_objects {
@@ -530,7 +531,7 @@ impl PortableSession for MockSession {
             .get_mut(object_id)
             .ok_or_else(|| PortableError::new(PortableErrorKind::NotFound, "No such item"))?;
         object.parent = destination.into();
-        Ok(())
+        Ok(object_id.to_string())
     }
 }
 

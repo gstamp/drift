@@ -234,7 +234,7 @@ impl Drift {
             suggestions.push(GoToSuggestion::in_section(
                 path.clone(),
                 self.path_short_label(&path),
-                path,
+                location_detail(&path),
                 is_folder,
                 GoToSection::Recents,
             ));
@@ -244,7 +244,7 @@ impl Drift {
             suggestions.push(GoToSuggestion::in_section(
                 path.clone(),
                 self.path_short_label(path),
-                path.clone(),
+                location_detail(path),
                 true,
                 GoToSection::Bookmarks,
             ));
@@ -810,5 +810,28 @@ impl Drift {
             },
         );
         self.search_state.content_configured = Some((root, show_hidden, show_system));
+    }
+}
+
+/// The second line of a Go To suggestion: the path for a PC folder, or the
+/// readable place for a phone or server folder rather than its internal key.
+fn location_detail(path: &str) -> String {
+    crate::portable_devices::parse_location_key(path)
+        .map(|item| item.display_path())
+        .unwrap_or_else(|| path.to_string())
+}
+
+#[cfg(test)]
+mod location_detail_tests {
+    #[test]
+    fn device_locations_show_their_place_not_their_key() {
+        let item = crate::portable_devices::PortableItemRef::device_root("dav:abc", "drift on zoe")
+            .child("files", "Files")
+            .child("/Small/", "Small");
+        assert_eq!(
+            super::location_detail(&item.key()),
+            "drift on zoe/Files/Small"
+        );
+        assert_eq!(super::location_detail(r"C:\Users"), r"C:\Users");
     }
 }

@@ -82,6 +82,8 @@ mod scroll;
 mod search_ui;
 mod selection;
 mod selection_indicator;
+mod server_dialog;
+mod server_ui;
 mod services;
 mod settings_controller;
 mod setup;
@@ -108,6 +110,7 @@ mod text_field;
 mod thumbnail_cache;
 mod tooltip;
 mod virtual_rows;
+mod webdav;
 mod window_chrome;
 mod windows_tab_drag;
 mod worker;
@@ -1224,6 +1227,7 @@ struct Drift {
     chrome: state::chrome::Chrome,
     locations: state::locations::Locations,
     sidebar_state: state::sidebar::Sidebar,
+    servers: state::servers::Servers,
     inspector_state: state::inspector::Inspector,
     settings_ui: state::settings_ui::SettingsUi,
     context_menus: state::context_menus::ContextMenus,
@@ -1488,6 +1492,7 @@ impl Drift {
             clock,
             config: config_store,
             devices,
+            servers,
         } = services;
         cx.on_release(|this, cx| {
             for image in this.thumbnails.cache.clear() {
@@ -1925,6 +1930,7 @@ impl Drift {
                 hide_cloud_storage,
                 hide_places,
             ),
+            servers: state::servers::Servers::new(servers),
             inspector_state: state::inspector::Inspector::new(),
             settings_ui: state::settings_ui::SettingsUi::new(spacing_slider, spacing_setting_value),
             context_menus: state::context_menus::ContextMenus::new(context_menu_scroll),

@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(test)]
 pub mod mock;
+pub mod routed;
 #[cfg(windows)]
 mod wpd;
 
@@ -175,11 +176,43 @@ pub fn parse_location_key(key: &str) -> Option<PortableItemRef> {
     serde_json::from_slice(&bytes).ok()
 }
 
+/// What sits behind a device: an attached phone or camera, or a server
+/// account reached over WebDAV.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DeviceKind {
+    #[default]
+    Portable,
+    Nextcloud,
+    WebDav,
+}
+
+impl DeviceKind {
+    /// The kind column text for the device's row.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Portable => "Portable Device",
+            Self::Nextcloud => "Nextcloud",
+            Self::WebDav => "WebDAV server",
+        }
+    }
+}
+
+/// "server" for a server account's location, "device" for a phone or
+/// camera, for messages that name the kind of place.
+pub fn place_word(device_id: &str) -> &'static str {
+    if crate::webdav::is_server_device(device_id) {
+        "server"
+    } else {
+        "device"
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PortableDevice {
     pub id: String,
     pub name: String,
     pub manufacturer: Option<String>,
+    pub kind: DeviceKind,
 }
 
 impl PortableDevice {
@@ -191,7 +224,7 @@ impl PortableDevice {
         crate::FileEntry {
             view: EntryView {
                 name: self.name.as_str().into(),
-                kind: "Portable Device".into(),
+                kind: self.kind.label().into(),
                 created: "--".into(),
                 modified: "--".into(),
                 accessed: "--".into(),
@@ -236,6 +269,9 @@ pub struct PortableEntry {
 pub struct PortableDirectory {
     pub entries: Vec<PortableEntry>,
     pub error: Option<String>,
+    /// What kind of failure `error` is, so a server that wants a new sign-in
+    /// can offer one.
+    pub error_kind: Option<PortableErrorKind>,
     /// False while more rows are still arriving.
     pub complete: bool,
     fetched_at: Option<Instant>,
@@ -283,6 +319,9 @@ pub enum PortableErrorKind {
     /// The device was unplugged, stopped responding, or switched USB mode.
     Disconnected,
     AccessDenied,
+    /// A server did not accept the saved sign-in, or Drift has none for it.
+    /// The user can fix it by signing in again.
+    SignInRequired,
     NotSupported,
     NotFound,
     Full,
@@ -367,8 +406,12 @@ pub trait PortableSession {
     ) -> Result<Box<dyn PortableWrite + '_>, PortableError>;
     fn create_folder(&mut self, parent: &str, name: &str) -> Result<String, PortableError>;
     fn delete(&mut self, object_id: &str, recursive: bool) -> Result<(), PortableError>;
-    fn rename(&mut self, object_id: &str, name: &str) -> Result<(), PortableError>;
-    fn move_object(&mut self, object_id: &str, destination: &str) -> Result<(), PortableError>;
+    /// Rename an item. Returns its object ID afterwards, which changes on
+    /// backends whose IDs are paths (WebDAV); phones keep the same ID.
+    fn rename(&mut self, object_id: &str, name: &str) -> Result<String, PortableError>;
+    /// Move an item into the folder `destination`. Returns its object ID
+    /// afterwards, as for [`PortableSession::rename`].
+    fn move_object(&mut self, object_id: &str, destination: &str) -> Result<String, PortableError>;
 }
 
 pub trait PortableRead {
@@ -514,6 +557,8 @@ pub enum LocationState {
     /// The device lists no storage: locked, or not set to File transfer.
     NoStorage,
     Failed(String),
+    /// A server did not accept the saved sign-in, or Drift has none.
+    SignInRequired(String),
     /// The device is no longer attached.
     Disconnected,
 }
@@ -544,6 +589,7 @@ enum Response {
         entries: Vec<PortableEntry>,
         complete: bool,
         error: Option<String>,
+        error_kind: Option<PortableErrorKind>,
     },
     Storage {
         device_id: String,
@@ -662,6 +708,21 @@ impl PortableDeviceWorker {
         self.enqueue_discovery();
     }
 
+    /// Discover again now, superseding a scan already in flight: that scan
+    /// may have read the server account list before a change to it.
+    pub fn request_fresh_discovery(&mut self) {
+        self.pending_discovery = None;
+        self.enqueue_discovery();
+    }
+
+    /// Show `device` before the next discovery confirms it, so a server
+    /// account the user just added can be opened at once.
+    pub fn add_known_device(&mut self, device: PortableDevice) {
+        if !self.is_connected(&device.id) {
+            self.devices.push(device);
+        }
+    }
+
     /// Periodically refresh the PnP inventory so attach/detach is reflected
     /// without requiring the user to press Refresh.
     pub fn request_discovery_if_due(&mut self) {
@@ -759,7 +820,12 @@ impl PortableDeviceWorker {
         }
         match self.directories.get(key) {
             Some(directory) if directory.error.is_some() && directory.entries.is_empty() => {
-                LocationState::Failed(directory.error.clone().unwrap_or_default())
+                let message = directory.error.clone().unwrap_or_default();
+                if directory.error_kind == Some(PortableErrorKind::SignInRequired) {
+                    LocationState::SignInRequired(message)
+                } else {
+                    LocationState::Failed(message)
+                }
             }
             Some(directory)
                 if directory.complete
@@ -848,6 +914,7 @@ impl PortableDeviceWorker {
                     entries,
                     complete,
                     error,
+                    error_kind,
                 } => {
                     let Some((pending, started)) = self.pending_directories.get_mut(&key) else {
                         continue;
@@ -867,6 +934,7 @@ impl PortableDeviceWorker {
                     directory.entries.extend(entries.iter().cloned());
                     directory.complete = complete;
                     directory.error = error.clone();
+                    directory.error_kind = error_kind;
                     if complete {
                         directory.fetched_at = Some(self.clock.now());
                     }
@@ -919,14 +987,12 @@ pub fn read_preview_bytes(
     prefer_thumbnail: bool,
 ) -> Result<(Vec<u8>, bool), PortableError> {
     #[cfg(all(windows, not(test)))]
-    {
+    if !crate::webdav::is_server_device(&target.device_id) {
         // WPD previews ask the device for a thumbnail first, which the
-        // generic `PortableBackend` read does not do, so Windows keeps its
-        // own path. The injected backend is still used everywhere else.
-        let _ = backend;
-        wpd::read_preview_bytes(target, max_bytes, prefer_thumbnail)
+        // generic `PortableBackend` read does not do, so phones keep their
+        // own path. Servers and everything else use the injected backend.
+        return wpd::read_preview_bytes(target, max_bytes, prefer_thumbnail);
     }
-    #[cfg(not(all(windows, not(test))))]
     {
         let _ = prefer_thumbnail;
         let mut session = backend.open(&target.device_id)?;
@@ -1021,6 +1087,7 @@ fn serve_request(
                             entries: Vec::new(),
                             complete: true,
                             error: Some(format!("Could not read {}: {error}", location.name)),
+                            error_kind: Some(error.kind),
                         });
                         break;
                     }
@@ -1073,6 +1140,7 @@ fn read_with_session(
                 entries,
                 complete: false,
                 error: None,
+                error_kind: None,
             });
         })
         .map_err(|error| (error, delivered))?;
@@ -1099,6 +1167,7 @@ fn read_with_session(
         entries: Vec::new(),
         complete: true,
         error: None,
+        error_kind: None,
     });
     Ok(())
 }
@@ -1329,6 +1398,7 @@ mod tests {
                     id: "new-device".into(),
                     name: "New phone".into(),
                     manufacturer: None,
+                    kind: super::DeviceKind::Portable,
                 }]),
             })
             .unwrap();

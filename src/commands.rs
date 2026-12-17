@@ -203,6 +203,9 @@ command_catalog! {
     StateClearRecents => "state.clear-recents",
     StateClearFolderViews => "state.clear-folder-views",
     FullscreenToggle => "fullscreen.toggle",
+    ServerAdd => "server.add",
+    ServerSignIn => "server.sign-in",
+    ServerRemove => "server.remove",
 }
 
 pub(crate) const KEY_SEQUENCE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -616,6 +619,9 @@ pub(crate) fn palette_actions() -> Vec<(Command, &'static str)> {
         (Command::StateClearRecents, "Clear recents"),
         (Command::StateClearFolderViews, "Clear folder views"),
         (Command::FullscreenToggle, "Fullscreen"),
+        (Command::ServerAdd, "Add server..."),
+        (Command::ServerSignIn, "Sign in to this server again..."),
+        (Command::ServerRemove, "Sign out of this server..."),
     ]
 }
 
@@ -664,6 +670,11 @@ pub(crate) fn palette_description(id: &str, label: &str) -> String {
         "state.clear-bookmarks" => "Remove saved folder bookmarks".into(),
         "state.clear-recents" => "Remove recent folder and item history".into(),
         "state.clear-folder-views" => "Remove saved per-folder view settings".into(),
+        "server.add" => "Connect to a Nextcloud or WebDAV server and show it in the sidebar".into(),
+        "server.sign-in" => "Sign in again to the server the current panel shows".into(),
+        "server.remove" => {
+            "Sign out of the server the current panel shows and remove it from Drift".into()
+        }
         _ => label.to_string(),
     }
 }
