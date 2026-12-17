@@ -1,0 +1,9 @@
+# Link the C runtime statically. Without this, drift.exe needs
+# VCRUNTIME140.dll from the Visual C++ Redistributable, which a clean Windows
+# install does not have, and the installer does not ship it, so Drift would
+# fail to start there.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
