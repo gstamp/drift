@@ -22,6 +22,26 @@ pub(crate) struct Chrome {
     pub(crate) bookmark_motion: Option<super::bookmark_motion::BookmarkMotion>,
     /// How many bookmark toggles have been recorded, identifying each animation.
     pub(crate) bookmark_toggles: u64,
+    /// The last bookmark removal, while Undo is on offer.
+    pub(crate) bookmark_undo: Option<BookmarkUndo>,
+}
+
+/// A removed bookmark that can be put back. It lasts until the status message
+/// changes, or until a single one-shot timer clears both after `LIFETIME`.
+pub(crate) struct BookmarkUndo {
+    pub(crate) path: String,
+    /// Where the bookmark sat, so Undo restores the same order.
+    pub(crate) index: usize,
+    pub(crate) label: String,
+    /// The status message this Undo belongs to; once the status shows anything
+    /// else the offer is stale.
+    pub(crate) message: String,
+    /// Dropping the undo cancels its timer.
+    pub(crate) _expiry: gpui_kit::Task<()>,
+}
+
+impl BookmarkUndo {
+    pub(crate) const LIFETIME: std::time::Duration = std::time::Duration::from_secs(8);
 }
 
 impl Chrome {
@@ -41,6 +61,7 @@ impl Chrome {
             setup_running: false,
             bookmark_motion: None,
             bookmark_toggles: 0,
+            bookmark_undo: None,
         }
     }
 }

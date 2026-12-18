@@ -52,6 +52,8 @@ pub(crate) enum Overlay {
     NamePrompt,
     /// The sidebar group menu. Its data lives on `Drift::sidebar_group_menu`.
     SidebarGroupMenu,
+    /// The sidebar bookmark menu. Its data lives on `Sidebar::bookmark_menu`.
+    SidebarBookmarkMenu,
     /// The details columns menu. Its data lives on `Drift::details_columns_menu_open`.
     DetailsColumns,
     /// The operation list. It holds no data of its own.

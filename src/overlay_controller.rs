@@ -12,6 +12,7 @@ impl Drift {
         // One popup at a time: closing the current overlay clears its data.
         self.close_overlay();
         self.sidebar_state.group_menu = None;
+        self.sidebar_state.bookmark_menu = None;
         self.servers.menu = None;
         self.view_peek = None;
         self.set_context_menu(None);
@@ -116,6 +117,7 @@ impl Drift {
                 self.session.layout_save = layout_save::LayoutSaveState::default()
             }
             Overlay::SidebarGroupMenu => self.sidebar_state.group_menu = None,
+            Overlay::SidebarBookmarkMenu => self.sidebar_state.bookmark_menu = None,
             Overlay::DetailsColumns => self.details_columns_menu_open = None,
             Overlay::CommandPalette
             | Overlay::QuickCommands
@@ -172,6 +174,20 @@ impl Drift {
             None => {
                 self.close_overlay_if(Overlay::SidebarGroupMenu);
                 self.sidebar_state.group_menu = None;
+            }
+        }
+    }
+
+    /// Opens the sidebar bookmark menu for a stored path, or closes it.
+    pub(crate) fn set_sidebar_bookmark_menu(&mut self, menu: Option<(String, Point<Pixels>)>) {
+        match menu {
+            Some(menu) => {
+                self.open_overlay(Overlay::SidebarBookmarkMenu);
+                self.sidebar_state.bookmark_menu = Some(menu);
+            }
+            None => {
+                self.close_overlay_if(Overlay::SidebarBookmarkMenu);
+                self.sidebar_state.bookmark_menu = None;
             }
         }
     }

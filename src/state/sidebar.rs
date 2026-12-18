@@ -14,6 +14,9 @@ pub(crate) struct Sidebar {
     pub(crate) display_width: f32,
     /// Group whose right-click menu is open, with the anchor point.
     pub(crate) group_menu: Option<(String, Point<Pixels>)>,
+    /// Bookmark whose right-click menu is open (its stored path), with the
+    /// anchor point.
+    pub(crate) bookmark_menu: Option<(String, Point<Pixels>)>,
     pub(crate) hide_bookmarks: bool,
     pub(crate) hide_recents: bool,
     pub(crate) hide_storage: bool,
@@ -37,6 +40,7 @@ impl Sidebar {
             collapsed,
             display_width,
             group_menu: None,
+            bookmark_menu: None,
             hide_bookmarks,
             hide_recents,
             hide_storage,

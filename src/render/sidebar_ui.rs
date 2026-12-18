@@ -577,7 +577,7 @@ impl Drift {
                 }
                 let active = cur_path.as_ref() == Some(&path_buf);
                 let click_path = path_buf.clone();
-                let remove_path = path_buf.clone();
+                let menu_path = path.clone();
                 let el = side_row(
                     &format!("bm-{index}"),
                     IconName::Folder,
@@ -634,10 +634,16 @@ impl Drift {
                             let active = this.active;
                             this.panel_navigate_path(active, &click_path, cx);
                         }))
-                        .on_mouse_down(
+                        .on_mouse_up(
                             MouseButton::Right,
-                            cx.listener(move |this, _, _, cx| {
-                                this.toggle_bookmark(&remove_path);
+                            cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.close_overlays();
+                                this.set_sidebar_bookmark_menu(Some((
+                                    menu_path.clone(),
+                                    event.position,
+                                )));
+                                window.focus(&this.chrome.focus_handle, cx);
                                 cx.notify();
                             }),
                         )
@@ -645,6 +651,35 @@ impl Drift {
                         .into_any_element(),
                 );
             }
+        }
+        if !self.sidebar_state.hide_bookmarks
+            && !collapsed
+            && sq.is_empty()
+            && self.settings.bookmarks.is_empty()
+        {
+            let shortcut = self
+                .keymap
+                .get(Command::BookmarkToggle)
+                .map(|binding| format_shortcut_binding(binding));
+            let text = match shortcut {
+                Some(shortcut) => format!(
+                    "Press {shortcut} or click the bookmark icon in the address bar to save a folder here."
+                ),
+                None => "Click the bookmark icon in the address bar to save a folder here.".into(),
+            };
+            side.push(
+                div()
+                    .id("bm-empty-hint")
+                    .test_support()
+                    .mx_1()
+                    .ml(px(SIDEBAR_CHILD_INDENT))
+                    .px_1()
+                    .py_1()
+                    .text_xs()
+                    .text_color(text_faint(self.palette))
+                    .child(text)
+                    .into_any_element(),
+            );
         }
         sections.push(("Bookmarks".to_string(), std::mem::take(&mut side)));
         side.push(
@@ -1327,6 +1362,106 @@ impl Drift {
                 }))
                 .child(
                     overlay::popup_surface("sidebar-group-popup")
+                        .test_support()
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y))
+                        .w(px(220.0))
+                        .p_1()
+                        .bg(bg_main(self.palette))
+                        .border_1()
+                        .border_color(border_c(self.palette))
+                        .rounded_lg()
+                        .shadow_lg()
+                        .children(rows),
+                )
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn sidebar_bookmark_popup(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (stored, anchor) = self.sidebar_state.bookmark_menu.as_ref()?;
+        let index = self
+            .settings
+            .bookmarks
+            .iter()
+            .position(|item| item == stored)?;
+        let last = self.settings.bookmarks.len() - 1;
+        let options = [
+            ("open", "Open", true),
+            ("open-tab", "Open in New Tab", true),
+            ("up", "Move Up", index > 0),
+            ("down", "Move Down", index < last),
+            ("remove", "Remove Bookmark", true),
+        ];
+        let rows = options
+            .into_iter()
+            .map(|(action, label, enabled)| {
+                let stored = stored.clone();
+                div()
+                    .id(SharedString::from(format!("sidebar-bookmark-{action}")))
+                    .test_support()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .text_color(if enabled {
+                        text_main(self.palette)
+                    } else {
+                        text_faint(self.palette)
+                    })
+                    .when(enabled, |el| {
+                        el.cursor_pointer()
+                            .hover(|s| s.bg(bg_hover(self.palette)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.set_sidebar_bookmark_menu(None);
+                                if let Some(index) = this
+                                    .settings
+                                    .bookmarks
+                                    .iter()
+                                    .position(|item| *item == stored)
+                                {
+                                    match action {
+                                        "open" => {
+                                            let active = this.active;
+                                            this.panel_navigate_path(
+                                                active,
+                                                &PathBuf::from(&stored),
+                                                cx,
+                                            );
+                                        }
+                                        "open-tab" => {
+                                            this.open_location_tab(this.active, &stored, window, cx)
+                                        }
+                                        "up" | "down" => {
+                                            this.move_bookmark(index, action == "down")
+                                        }
+                                        "remove" => this.remove_bookmark_at(index, cx),
+                                        _ => {}
+                                    }
+                                }
+                                window.focus(&this.chrome.focus_handle, cx);
+                                cx.notify();
+                            }))
+                    })
+                    .child(label)
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        let x = f32::from(anchor.x).min((f32::from(window.bounds().size.width) - 220.0).max(0.0));
+        let y = f32::from(anchor.y).min((f32::from(window.bounds().size.height) - 200.0).max(0.0));
+        Some(
+            overlay::dismiss_layer("sidebar-bookmark-dismiss")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.set_sidebar_bookmark_menu(None);
+                    window.focus(&this.chrome.focus_handle, cx);
+                    cx.notify();
+                }))
+                .child(
+                    overlay::popup_surface("sidebar-bookmark-popup")
                         .test_support()
                         .absolute()
                         .left(px(x))

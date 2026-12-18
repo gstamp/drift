@@ -54,7 +54,7 @@ impl Drift {
                 cx.stop_propagation();
                 this.active = id;
                 if let Some(path) = this.bookmark_target(id) {
-                    this.toggle_bookmark(&path);
+                    this.toggle_bookmark(&path, cx);
                 }
                 cx.notify();
             }))

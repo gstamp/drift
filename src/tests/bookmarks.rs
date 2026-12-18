@@ -297,3 +297,187 @@ fn bookmark_animation_renders_and_then_leaves_no_overlay(cx: &mut TestAppContext
     })
     .unwrap();
 }
+
+fn right_click(window: &mut gpui_kit::Window, cx: &mut App, at: gpui_kit::Point<gpui_kit::Pixels>) {
+    use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent};
+    window.dispatch_event(
+        MouseDownEvent {
+            button: MouseButton::Right,
+            position: at,
+            modifiers: Default::default(),
+            click_count: 1,
+            first_mouse: false,
+        }
+        .to_platform_input(),
+        cx,
+    );
+    window.dispatch_event(
+        MouseUpEvent {
+            button: MouseButton::Right,
+            position: at,
+            modifiers: Default::default(),
+            click_count: 1,
+        }
+        .to_platform_input(),
+        cx,
+    );
+    window.render_frame(cx);
+}
+
+fn three_bookmarks(this: &mut Drift, dir: &std::path::Path) -> Vec<String> {
+    let stored: Vec<String> = ["a", "b", "c"]
+        .iter()
+        .map(|name| dir.join(name).to_string_lossy().into_owned())
+        .collect();
+    this.settings.bookmarks = stored.clone();
+    stored
+}
+
+#[gpui_kit::test]
+fn right_clicking_a_bookmark_opens_a_menu_and_never_removes_it(cx: &mut TestAppContext) {
+    let _config = isolated_config("bookmark-menu");
+    let dir = fixture_dir("bookmark-menu");
+    let rows = fs::RealBackend::new().read_dir(&dir, crate::fs::ListingOptions::default());
+    let (window, view) = tab_test_window(cx, Box::new(fs::MockBackend::seeded(&dir, rows)));
+    cx.update_window(window, |_, window, cx| {
+        let stored = view.update(cx, |this, cx| {
+            this.panel_navigate_path(PanelId::from(0), &dir, cx);
+            three_bookmarks(this, &dir)
+        });
+        window.render_frame(cx);
+        let at = window.find("bm-1").bounds().center();
+        right_click(window, cx, at);
+        assert_eq!(view.read(cx).settings.bookmarks, stored);
+        assert!(view.read(cx).overlays.is(Overlay::SidebarBookmarkMenu));
+        window.find("sidebar-bookmark-open");
+        window.find("sidebar-bookmark-open-tab");
+        window.find("sidebar-bookmark-remove");
+        // Escape-style dismissal leaves the bookmark alone.
+        view.update(cx, |this, cx| {
+            this.set_sidebar_bookmark_menu(None);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("sidebar-bookmark-popup").is_none());
+        assert_eq!(view.read(cx).settings.bookmarks, stored);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn removing_a_bookmark_from_the_menu_offers_undo_at_the_same_index(cx: &mut TestAppContext) {
+    let _config = isolated_config("bookmark-undo");
+    let dir = fixture_dir("bookmark-undo");
+    let rows = fs::RealBackend::new().read_dir(&dir, crate::fs::ListingOptions::default());
+    let (window, view) = tab_test_window(cx, Box::new(fs::MockBackend::seeded(&dir, rows)));
+    cx.update_window(window, |_, window, cx| {
+        let stored = view.update(cx, |this, cx| {
+            this.panel_navigate_path(PanelId::from(0), &dir, cx);
+            three_bookmarks(this, &dir)
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("status-undo").is_none());
+        let at = window.find("bm-1").bounds().center();
+        right_click(window, cx, at);
+        window.click("sidebar-bookmark-remove", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).settings.bookmarks,
+            [stored[0].clone(), stored[2].clone()]
+        );
+        assert_eq!(
+            view.read(cx).chrome.status_message.as_deref(),
+            Some("Removed bookmark \"b\"")
+        );
+        window.click("status-undo", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).settings.bookmarks, stored);
+        assert_eq!(
+            view.read(cx).chrome.status_message.as_deref(),
+            Some("Restored bookmark \"b\"")
+        );
+        assert!(window.try_find("status-undo").is_none());
+
+        // A later status message makes the offer stale.
+        view.update(cx, |this, cx| {
+            this.remove_bookmark_at(0, cx);
+            this.chrome.status_message = Some("Something else".into());
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("status-undo").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn bookmark_menu_moves_bookmarks_up_and_down(cx: &mut TestAppContext) {
+    let _config = isolated_config("bookmark-move");
+    let dir = fixture_dir("bookmark-move");
+    let rows = fs::RealBackend::new().read_dir(&dir, crate::fs::ListingOptions::default());
+    let (window, view) = tab_test_window(cx, Box::new(fs::MockBackend::seeded(&dir, rows)));
+    cx.update_window(window, |_, window, cx| {
+        let stored = view.update(cx, |this, cx| {
+            this.panel_navigate_path(PanelId::from(0), &dir, cx);
+            three_bookmarks(this, &dir)
+        });
+        window.render_frame(cx);
+        let at = window.find("bm-1").bounds().center();
+        right_click(window, cx, at);
+        window.click("sidebar-bookmark-up", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).settings.bookmarks,
+            [stored[1].clone(), stored[0].clone(), stored[2].clone()]
+        );
+
+        // `b` is now first, so Move Up is disabled and does nothing.
+        let at = window.find("bm-0").bounds().center();
+        right_click(window, cx, at);
+        window.click("sidebar-bookmark-up", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).settings.bookmarks,
+            [stored[1].clone(), stored[0].clone(), stored[2].clone()]
+        );
+        view.update(cx, |this, cx| {
+            this.set_sidebar_bookmark_menu(None);
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        let at = window.find("bm-0").bounds().center();
+        right_click(window, cx, at);
+        window.click("sidebar-bookmark-down", cx);
+        window.render_frame(cx);
+        // `b` moved down past `a`, restoring the original order.
+        assert_eq!(view.read(cx).settings.bookmarks, stored);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn empty_bookmarks_show_a_hint_until_one_exists(cx: &mut TestAppContext) {
+    let _config = isolated_config("bookmark-hint");
+    let dir = fixture_dir("bookmark-hint");
+    let rows = fs::RealBackend::new().read_dir(&dir, crate::fs::ListingOptions::default());
+    let (window, view) = tab_test_window(cx, Box::new(fs::MockBackend::seeded(&dir, rows)));
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.panel_navigate_path(PanelId::from(0), &dir, cx);
+            this.settings.bookmarks.clear();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.find("bm-empty-hint");
+        assert!(window.try_find("bm-0").is_none());
+        view.update(cx, |this, cx| {
+            this.settings.bookmarks = vec![dir.join("a").to_string_lossy().into_owned()];
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("bm-empty-hint").is_none());
+        window.find("bm-0");
+    })
+    .unwrap();
+}

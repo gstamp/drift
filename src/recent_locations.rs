@@ -1,5 +1,6 @@
 use super::*;
 use crate::state::bookmark_motion::BookmarkMotion;
+use crate::state::chrome::BookmarkUndo;
 
 impl Drift {
     pub(super) fn remember_network_share(&mut self, path: &Path) {
@@ -131,7 +132,7 @@ impl Drift {
             .any(|item| same_bookmark_path(item, &path))
     }
 
-    pub(super) fn toggle_bookmark(&mut self, path: &Path) {
+    pub(super) fn toggle_bookmark(&mut self, path: &Path, cx: &mut Context<Self>) {
         let key = path.to_string_lossy();
         let label = bookmark_label(path);
         if let Some(idx) = self
@@ -140,14 +141,91 @@ impl Drift {
             .iter()
             .position(|item| same_bookmark_path(item, &key))
         {
-            self.settings.bookmarks.remove(idx);
-            self.chrome.status_message = Some(format!("Removed bookmark \"{label}\""));
-            self.record_bookmark_motion(path, false);
+            self.remove_bookmark_at(idx, cx);
         } else {
             self.settings.bookmarks.push(key.into_owned());
             self.chrome.status_message = Some(format!("Bookmarked \"{label}\""));
             self.record_bookmark_motion(path, true);
+            self.save_settings();
         }
+    }
+
+    /// Removes the bookmark at `index` and offers Undo through the status area.
+    pub(crate) fn remove_bookmark_at(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.settings.bookmarks.len() {
+            return;
+        }
+        let stored = self.settings.bookmarks.remove(index);
+        let path = PathBuf::from(&stored);
+        let label = bookmark_label(&path);
+        let message = format!("Removed bookmark \"{label}\"");
+        self.chrome.status_message = Some(message.clone());
+        // One one-shot timer per removal; replacing the undo cancels the old one.
+        let expiry = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(BookmarkUndo::LIFETIME).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.chrome.bookmark_undo.as_ref().is_some_and(|undo| {
+                    this.chrome.status_message.as_deref() == Some(&undo.message)
+                }) {
+                    this.chrome.status_message = None;
+                }
+                this.chrome.bookmark_undo = None;
+                cx.notify();
+            });
+        });
+        self.chrome.bookmark_undo = Some(BookmarkUndo {
+            path: stored,
+            index,
+            label,
+            message,
+            _expiry: expiry,
+        });
+        self.record_bookmark_motion(&path, false);
+        self.save_settings();
+    }
+
+    /// The pending Undo, only while the status area still shows its message.
+    pub(crate) fn live_bookmark_undo(&self) -> Option<&BookmarkUndo> {
+        self.chrome
+            .bookmark_undo
+            .as_ref()
+            .filter(|undo| self.chrome.status_message.as_deref() == Some(undo.message.as_str()))
+    }
+
+    /// Puts the last removed bookmark back where it was.
+    pub(crate) fn undo_bookmark_removal(&mut self) {
+        let Some(undo) = self.chrome.bookmark_undo.take() else {
+            return;
+        };
+        if !self
+            .settings
+            .bookmarks
+            .iter()
+            .any(|item| same_bookmark_path(item, &undo.path))
+        {
+            let at = undo.index.min(self.settings.bookmarks.len());
+            self.settings.bookmarks.insert(at, undo.path.clone());
+            self.record_bookmark_motion(Path::new(&undo.path), true);
+            self.save_settings();
+        }
+        self.chrome.status_message = Some(format!("Restored bookmark \"{}\"", undo.label));
+    }
+
+    /// Moves the bookmark at `index` one place up or down.
+    pub(crate) fn move_bookmark(&mut self, index: usize, down: bool) {
+        let len = self.settings.bookmarks.len();
+        let target = if down {
+            index + 1
+        } else {
+            match index.checked_sub(1) {
+                Some(target) => target,
+                None => return,
+            }
+        };
+        if index >= len || target >= len {
+            return;
+        }
+        self.settings.bookmarks.swap(index, target);
         self.save_settings();
     }
 

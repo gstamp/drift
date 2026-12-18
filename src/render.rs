@@ -772,6 +772,7 @@ impl Render for Drift {
                     return;
                 }
                 if (this.overlays.is(Overlay::SidebarGroupMenu)
+                    || this.overlays.is(Overlay::SidebarBookmarkMenu)
                     || this.view_peek.is_some()
                     || matches!(this.overlays.current(), Some(Overlay::ViewSelector(_)))
                     || matches!(this.overlays.current(), Some(Overlay::ZoomMenu(_))))
@@ -781,6 +782,7 @@ impl Render for Drift {
                     this.overlays
                         .close_if_matches(|o| matches!(o, Overlay::ZoomMenu(_)));
                     this.set_sidebar_group_menu(None);
+                    this.set_sidebar_bookmark_menu(None);
                     window.focus(&this.chrome.focus_handle, cx);
                     cx.stop_propagation();
                     cx.notify();
@@ -1832,6 +1834,9 @@ impl Render for Drift {
             .when_some(delete_confirm, |element, popup| element.child(popup))
             .when_some(setup_dialog, |element, popup| element.child(popup))
             .when_some(self.sidebar_group_popup(window, cx), |el, popup| {
+                el.child(popup)
+            })
+            .when_some(self.sidebar_bookmark_popup(window, cx), |el, popup| {
                 el.child(popup)
             })
             .when_some(self.bookmark_flight(), |el, flight| el.child(flight))

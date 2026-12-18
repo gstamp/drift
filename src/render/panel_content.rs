@@ -4338,6 +4338,7 @@ impl Drift {
         // While a file drag is over this panel, the status text says what
         // the drop will do and which modifiers change it.
         let drag_hint = self.panel_drag_hint(id, window.modifiers());
+        let dragging = drag_hint.is_some();
         div()
             .h(px(30.0))
             .flex_shrink_0()
@@ -4420,6 +4421,32 @@ impl Drift {
                                 }),
                         )
                     }),
+            )
+            .when(
+                id == self.active
+                    && !dragging
+                    && !scanning
+                    && !incomplete
+                    && self.live_bookmark_undo().is_some(),
+                |element| {
+                    element.child(
+                        div()
+                            .id("status-undo")
+                            .test_support()
+                            .flex_shrink_0()
+                            .px_2()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(accent(self.palette))
+                            .cursor_pointer()
+                            .hover(|s| s.underline())
+                            .child("Undo")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.undo_bookmark_removal();
+                                cx.notify();
+                            })),
+                    )
+                },
             )
             .when(self.operations_hub.details.is_some(), |element| {
                 element.child(

@@ -457,13 +457,13 @@ impl Drift {
                     .and_then(|(path, is_dir)| is_dir.then(|| path.clone()))
                     .or_else(|| self.panel_directory(active));
                 if let Some(path) = path {
-                    self.toggle_bookmark(&path);
+                    self.toggle_bookmark(&path, cx);
                 }
                 cx.notify();
             }
             "bookmark.toggle" => {
                 match self.bookmark_target(active) {
-                    Some(path) => self.toggle_bookmark(&path),
+                    Some(path) => self.toggle_bookmark(&path, cx),
                     None => {
                         self.chrome.status_message = Some("Open a folder to bookmark it".into())
                     }
