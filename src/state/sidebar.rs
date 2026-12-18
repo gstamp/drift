@@ -2,7 +2,8 @@
 //! an in-progress resize, and which of its groups are hidden.
 
 use crate::layout_chrome::SidebarResize;
-use gpui_kit::{Pixels, Point};
+use gpui_kit::component::input::InputState;
+use gpui_kit::{Entity, Pixels, Point};
 
 pub(crate) struct Sidebar {
     pub(crate) resize: Option<SidebarResize>,
@@ -17,6 +18,11 @@ pub(crate) struct Sidebar {
     /// Bookmark whose right-click menu is open (its stored path), with the
     /// anchor point.
     pub(crate) bookmark_menu: Option<(String, Point<Pixels>)>,
+    /// Bookmark (its stored path) whose label is being edited in its row.
+    pub(crate) bookmark_rename: Option<String>,
+    pub(crate) bookmark_rename_input: Entity<InputState>,
+    /// Index of the bookmark being dragged to reorder, for the drop indicator.
+    pub(crate) bookmark_drag_from: Option<usize>,
     pub(crate) hide_bookmarks: bool,
     pub(crate) hide_recents: bool,
     pub(crate) hide_storage: bool,
@@ -25,7 +31,9 @@ pub(crate) struct Sidebar {
 }
 
 impl Sidebar {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
+        bookmark_rename_input: Entity<InputState>,
         collapsed: bool,
         display_width: f32,
         hide_bookmarks: bool,
@@ -41,6 +49,9 @@ impl Sidebar {
             display_width,
             group_menu: None,
             bookmark_menu: None,
+            bookmark_rename: None,
+            bookmark_rename_input,
+            bookmark_drag_from: None,
             hide_bookmarks,
             hide_recents,
             hide_storage,

@@ -30,6 +30,8 @@ pub(crate) struct Chrome {
 /// changes, or until a single one-shot timer clears both after `LIFETIME`.
 pub(crate) struct BookmarkUndo {
     pub(crate) path: String,
+    /// The custom label it had, restored with it.
+    pub(crate) custom_label: Option<String>,
     /// Where the bookmark sat, so Undo restores the same order.
     pub(crate) index: usize,
     pub(crate) label: String,

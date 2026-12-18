@@ -381,6 +381,7 @@ impl Drift {
     }
 
     pub(super) fn sidebar_els(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let palette = self.palette;
         // Keep the contents mounted while the panel slides out; dropping them
         // on the first hidden frame would leave an empty strip animating shut.
         if !self.settings.quick_access_visible && self.sidebar_state.display_width < 1.0 {
@@ -529,6 +530,7 @@ impl Drift {
         side.push(
             div()
                 .id("hdr-bm")
+                .test_support()
                 .relative()
                 .child(bounds_tracker(
                     self.layout_cache.sidebar_bookmarks_bounds.clone(),
@@ -547,6 +549,19 @@ impl Drift {
                     this.toggle_sidebar_group("Bookmarks");
                     cx.notify();
                 }))
+                // Folders dropped on the header are added at the end. A bookmark
+                // dropped here goes to the top.
+                .drag_over::<FileDrag>(drop_highlight(palette))
+                .drag_over::<BookmarkDrag>(drop_highlight(palette))
+                .on_drop(cx.listener(|this, payload: &FileDrag, _, cx| {
+                    this.add_bookmarks_from_drop(&payload.paths, None);
+                    cx.notify();
+                }))
+                .on_drop(cx.listener(|this, payload: &BookmarkDrag, _, cx| {
+                    this.sidebar_state.bookmark_drag_from = None;
+                    this.reorder_bookmark(payload.index, 0);
+                    cx.notify();
+                }))
                 .child(section_header(
                     "Bookmarks",
                     !self.sidebar_state.hide_bookmarks,
@@ -562,32 +577,57 @@ impl Drift {
         if !self.sidebar_state.hide_bookmarks {
             for (index, path) in self.settings.bookmarks.iter().enumerate() {
                 let path_buf = PathBuf::from(path);
-                let label = if self
-                    .settings
-                    .sidebar_path_groups
-                    .iter()
-                    .any(|g| g == "Bookmarks")
-                {
-                    path.clone()
-                } else {
-                    self.path_short_label(path)
-                };
+                let label = self.sidebar_bookmark_label(path);
                 if !smatch(&label) && !smatch(path) {
                     continue;
                 }
+                let renaming = self.sidebar_state.bookmark_rename.as_deref() == Some(path.as_str());
                 let active = cur_path.as_ref() == Some(&path_buf);
                 let click_path = path_buf.clone();
                 let menu_path = path.clone();
-                let el = side_row(
-                    &format!("bm-{index}"),
-                    IconName::Folder,
-                    folder_yellow(self.palette),
-                    label,
-                    active,
-                    collapsed,
-                    row_padding,
-                    self.palette,
-                );
+                let drag_label = label.clone();
+                let el = if renaming && !collapsed {
+                    side_row_editing(
+                        &format!("bm-{index}"),
+                        &self.sidebar_state.bookmark_rename_input,
+                        row_padding,
+                        self.palette,
+                    )
+                } else {
+                    side_row(
+                        &format!("bm-{index}"),
+                        IconName::Folder,
+                        folder_yellow(self.palette),
+                        label,
+                        active,
+                        collapsed,
+                        row_padding,
+                        self.palette,
+                    )
+                };
+                let palette = self.palette;
+                let group = SharedString::from(format!("bm-group-{index}"));
+                // The drop line sits above the row, or below it when a bookmark
+                // from above is dragged down onto it.
+                let below = self
+                    .sidebar_state
+                    .bookmark_drag_from
+                    .is_some_and(|from| from < index);
+                let line = |id: &str, bottom: bool| {
+                    div()
+                        .id(SharedString::from(format!("bm-line-{id}-{index}")))
+                        .absolute()
+                        .left(px(SIDEBAR_CHILD_INDENT))
+                        .right_1()
+                        .h(px(2.0))
+                        .rounded_full()
+                        .when(bottom, |el| el.bottom_0())
+                        .when(!bottom, |el| el.top_0())
+                };
+                let file_line = line("file", false)
+                    .group_drag_over::<FileDrag>(group.clone(), |s| s.bg(accent(palette)));
+                let move_line = line("move", below)
+                    .group_drag_over::<BookmarkDrag>(group.clone(), |s| s.bg(accent(palette)));
                 // Only the bookmark just added animates in, and only once.
                 let entrance = self
                     .chrome
@@ -612,41 +652,78 @@ impl Drift {
                                     self.layout_cache.sidebar_new_bookmark_bounds.clone(),
                                 ))
                         })
-                        .when(true, |el| self.location_tip(el, path))
-                        .cursor_pointer()
-                        .on_mouse_up(MouseButton::Middle, {
-                            let key = path.clone();
-                            cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.open_location_tab(this.active, &key, window, cx);
-                            })
+                        .group(group.clone())
+                        .when(!renaming, |el| self.location_tip(el, path))
+                        .when(!renaming, |el| {
+                            el.cursor_pointer()
+                                .on_mouse_up(MouseButton::Middle, {
+                                    let key = path.clone();
+                                    cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.open_location_tab(this.active, &key, window, cx);
+                                    })
+                                })
+                                .on_click(cx.listener(
+                                    move |this, event: &ClickEvent, window, cx| {
+                                        if event.modifiers().control {
+                                            this.open_location_tab(
+                                                this.active,
+                                                &click_path.to_string_lossy(),
+                                                window,
+                                                cx,
+                                            );
+                                            return;
+                                        }
+                                        let active = this.active;
+                                        this.panel_navigate_path(active, &click_path, cx);
+                                    },
+                                ))
+                                .on_mouse_up(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        this.close_overlays();
+                                        this.set_sidebar_bookmark_menu(Some((
+                                            menu_path.clone(),
+                                            event.position,
+                                        )));
+                                        window.focus(&this.chrome.focus_handle, cx);
+                                        cx.notify();
+                                    }),
+                                )
+                                // Drag to reorder. A plain click never starts a drag.
+                                .on_drag(
+                                    BookmarkDrag {
+                                        index,
+                                        label: drag_label,
+                                    },
+                                    {
+                                        let view = cx.entity();
+                                        move |payload: &BookmarkDrag, _, _, cx| {
+                                            let from = payload.index;
+                                            view.update(cx, |this, cx| {
+                                                this.sidebar_state.bookmark_drag_from = Some(from);
+                                                cx.notify();
+                                            });
+                                            cx.new(|_| TabDragGhost(payload.label.clone(), palette))
+                                        }
+                                    },
+                                )
+                                // Folders dropped here are inserted before this row;
+                                // a dragged bookmark takes this row's place.
+                                .on_drop(cx.listener(move |this, payload: &FileDrag, _, cx| {
+                                    this.add_bookmarks_from_drop(&payload.paths, Some(index));
+                                    cx.notify();
+                                }))
+                                .on_drop(cx.listener(move |this, payload: &BookmarkDrag, _, cx| {
+                                    this.sidebar_state.bookmark_drag_from = None;
+                                    this.reorder_bookmark(payload.index, index);
+                                    cx.notify();
+                                }))
                         })
-                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                            if event.modifiers().control {
-                                this.open_location_tab(
-                                    this.active,
-                                    &click_path.to_string_lossy(),
-                                    window,
-                                    cx,
-                                );
-                                return;
-                            }
-                            let active = this.active;
-                            this.panel_navigate_path(active, &click_path, cx);
-                        }))
-                        .on_mouse_up(
-                            MouseButton::Right,
-                            cx.listener(move |this, event: &MouseUpEvent, window, cx| {
-                                cx.stop_propagation();
-                                this.close_overlays();
-                                this.set_sidebar_bookmark_menu(Some((
-                                    menu_path.clone(),
-                                    event.position,
-                                )));
-                                window.focus(&this.chrome.focus_handle, cx);
-                                cx.notify();
-                            }),
-                        )
+                        .relative()
+                        .child(file_line)
+                        .child(move_line)
                         .child(el)
                         .into_any_element(),
                 );
@@ -671,6 +748,11 @@ impl Drift {
                 div()
                     .id("bm-empty-hint")
                     .test_support()
+                    .drag_over::<FileDrag>(drop_highlight(self.palette))
+                    .on_drop(cx.listener(|this, payload: &FileDrag, _, cx| {
+                        this.add_bookmarks_from_drop(&payload.paths, None);
+                        cx.notify();
+                    }))
                     .mx_1()
                     .ml(px(SIDEBAR_CHILD_INDENT))
                     .px_1()
@@ -1394,6 +1476,7 @@ impl Drift {
         let options = [
             ("open", "Open", true),
             ("open-tab", "Open in New Tab", true),
+            ("rename", "Rename…", true),
             ("up", "Move Up", index > 0),
             ("down", "Move Down", index < last),
             ("remove", "Remove Bookmark", true),
@@ -1435,6 +1518,12 @@ impl Drift {
                                         }
                                         "open-tab" => {
                                             this.open_location_tab(this.active, &stored, window, cx)
+                                        }
+                                        "rename" => {
+                                            // The row's input takes focus; don't hand it back.
+                                            this.start_bookmark_rename(&stored, window, cx);
+                                            cx.notify();
+                                            return;
                                         }
                                         "up" | "down" => {
                                             this.move_bookmark(index, action == "down")
@@ -1559,6 +1648,54 @@ fn side_row(
         .when(!compact, |element| {
             element.child(div().flex_1().truncate().child(label))
         })
+        .into_any_element()
+}
+
+/// The tint a bookmark drop target takes while a drag hovers it, matching the
+/// highlight other drop targets use.
+fn drop_highlight<T: 'static>(
+    palette: config::Resolved,
+) -> impl Fn(StyleRefinement, &T, &mut Window, &mut App) -> StyleRefinement {
+    move |style, _, _, _| {
+        style
+            .bg(accent(palette).alpha(0.12))
+            .border_color(accent(palette))
+    }
+}
+
+/// A bookmark row whose label is an input, for renaming in place.
+fn side_row_editing(
+    id: &str,
+    input: &Entity<InputState>,
+    row_padding: f32,
+    palette: config::Resolved,
+) -> AnyElement {
+    div()
+        .id(SharedString::from(id.to_string()))
+        .test_support()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_1()
+        .py(px(row_padding))
+        .mx_1()
+        .ml(px(SIDEBAR_CHILD_INDENT))
+        .rounded_md()
+        .bg(bg_hover(palette))
+        .text_color(text_main(palette))
+        .text_sm()
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_color(folder_yellow(palette))
+                .child(Icon::new(IconName::Folder).small()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .child(Input::new(input).small().appearance(false).bordered(false)),
+        )
         .into_any_element()
 }
 

@@ -455,6 +455,9 @@ pub struct Settings {
     /// Bookmarked folders shown in the Bookmarks group of the sidebar.
     #[serde(default)]
     pub bookmarks: Vec<String>,
+    /// Custom sidebar labels for bookmarks, keyed by the stored bookmark path.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub bookmark_labels: HashMap<String, String>,
     /// Most recently visited real folders, newest first.
     #[serde(default)]
     pub recents: Vec<String>,
@@ -953,6 +956,7 @@ impl Default for Settings {
             keymap: HashMap::new(),
             schemes: HashMap::new(),
             bookmarks: Vec::new(),
+            bookmark_labels: HashMap::new(),
             recents: Vec::new(),
             recent_items: Vec::new(),
             known_network_shares: Vec::new(),

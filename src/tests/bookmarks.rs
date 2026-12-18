@@ -481,3 +481,275 @@ fn empty_bookmarks_show_a_hint_until_one_exists(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// A folder `sub`, a file `f.txt` and a second folder `other` inside `dir`.
+fn drop_fixture(name: &str) -> (crate::test_support::TestPath, PathBuf) {
+    let root = fixture_dir(name);
+    let source = root.join("source");
+    std::fs::create_dir_all(source.join("sub")).unwrap();
+    std::fs::create_dir_all(source.join("other")).unwrap();
+    std::fs::write(source.join("f.txt"), "x").unwrap();
+    (root, source)
+}
+
+#[gpui_kit::test]
+fn dropping_files_on_the_bookmarks_header_adds_only_new_folders(cx: &mut TestAppContext) {
+    let _config = isolated_config("bookmark-drop");
+    let (root, source) = drop_fixture("bookmark-drop");
+    let rows = fs::RealBackend::new().read_dir(&source, crate::fs::ListingOptions::default());
+    let (window, view) = tab_test_window(cx, Box::new(fs::MockBackend::seeded(&source, rows)));
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.panels
+                .get_mut(&PanelId::from(0))
+                .unwrap()
+                .view_options
+                .view = crate::ViewMode::Details;
+            this.panel_navigate_path(PanelId::from(0), &source, cx);
+            this.settings.bookmarks.clear();
+            this.panel_select_all(PanelId::from(0), cx);
+        });
+        window.render_frame(cx);
+        // Drag the selection (two folders and a file) onto the header.
+        window.drag_to("p0-row-0", "hdr-bm", cx);
+        window.render_frame(cx);
+        let this = view.read(cx);
+        let mut added: Vec<_> = this.settings.bookmarks.iter().map(PathBuf::from).collect();
+        added.sort();
+        assert_eq!(added, [source.join("other"), source.join("sub")]);
+        assert_eq!(
+            this.chrome.status_message.as_deref(),
+            Some("Bookmarked 2 folders")
+        );
+
+        // Dropping them again adds nothing.
+        let before = this.settings.bookmarks.clone();
+        window.drag_to("p0-row-0", "hdr-bm", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).settings.bookmarks, before);
+    })
+    .unwrap();
+    drop(root);
+}
+
+#[gpui_kit::test]
+fn dropping_on_a_bookmark_row_inserts_before_it_and_skips_files(cx: &mut TestAppContext) {
+    let _config = isolated_config("bookmark-drop-row");
+    let (root, source) = drop_fixture("bookmark-drop-row");
+    let rows = fs::RealBackend::new().read_dir(&source, crate::fs::ListingOptions::default());
+    let (window, view) = tab_test_window(cx, Box::new(fs::MockBackend::seeded(&source, rows)));
+    cx.update_window(window, |_, _, cx| {
+        view.update(cx, |this, cx| {
+            this.panel_navigate_path(PanelId::from(0), &source, cx);
+            let stored = three_bookmarks(this, &source);
+            // Files, missing paths and already-bookmarked folders are ignored.
+            let added = this.add_bookmarks_from_drop(
+                &[
+                    source.join("f.txt"),
+                    source.join("missing"),
+                    source.join("a"),
+                    source.join("sub"),
+                    source.join("sub"),
+                ],
+                Some(1),
+            );
+            assert_eq!(added, 1);
+            assert_eq!(
+                this.settings.bookmarks,
+                [
+                    stored[0].clone(),
+                    source.join("sub").to_string_lossy().into_owned(),
+                    stored[1].clone(),
+                    stored[2].clone()
+                ]
+            );
+            assert_eq!(
+                this.chrome.status_message.as_deref(),
+                Some("Bookmarked \"sub\"")
+            );
+            assert_eq!(
+                this.add_bookmarks_from_drop(&[source.join("f.txt")], None),
+                0
+            );
+        });
+    })
+    .unwrap();
+    drop(root);
+}
+
+#[gpui_kit::test]
+fn dragging_a_bookmark_reorders_and_a_click_does_not(cx: &mut TestAppContext) {
+    let _config = isolated_config("bookmark-reorder");
+    let dir = fixture_dir("bookmark-reorder");
+    let rows = fs::RealBackend::new().read_dir(&dir, crate::fs::ListingOptions::default());
+    let (window, view) = tab_test_window(cx, Box::new(fs::MockBackend::seeded(&dir, rows)));
+    cx.update_window(window, |_, window, cx| {
+        let stored = view.update(cx, |this, cx| {
+            this.panel_navigate_path(PanelId::from(0), &dir, cx);
+            three_bookmarks(this, &dir)
+        });
+        window.render_frame(cx);
+        // Onto the last row: takes its place.
+        window.drag_to("bm-0", "bm-2", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).settings.bookmarks,
+            [stored[1].clone(), stored[2].clone(), stored[0].clone()]
+        );
+        // Onto the header: goes to the top.
+        window.drag_to("bm-2", "hdr-bm", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).settings.bookmarks,
+            [stored[0].clone(), stored[1].clone(), stored[2].clone()]
+        );
+        // Back up from the bottom to the middle.
+        window.drag_to("bm-2", "bm-1", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).settings.bookmarks,
+            [stored[0].clone(), stored[2].clone(), stored[1].clone()]
+        );
+        // A plain click navigates and leaves the order alone.
+        let before = view.read(cx).settings.bookmarks.clone();
+        window.click("bm-1", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).settings.bookmarks, before);
+    })
+    .unwrap();
+}
+
+/// Opens the Rename row for the bookmark at `index` through its context menu.
+fn begin_bookmark_rename(window: &mut gpui_kit::Window, cx: &mut App, index: usize) {
+    let at = window.find(format!("bm-{index}")).bounds().center();
+    right_click(window, cx, at);
+    window.click("sidebar-bookmark-rename", cx);
+    window.render_frame(cx);
+}
+
+#[gpui_kit::test]
+fn renaming_a_bookmark_sets_and_clears_its_label(cx: &mut TestAppContext) {
+    let _config = isolated_config("bookmark-rename");
+    let dir = fixture_dir("bookmark-rename");
+    let rows = fs::RealBackend::new().read_dir(&dir, crate::fs::ListingOptions::default());
+    let (window, view) = tab_test_window(cx, Box::new(fs::MockBackend::seeded(&dir, rows)));
+    // Input events reach the view when an update ends, so each step is its own.
+    let stored = cx
+        .update_window(window, |_, window, cx| {
+            let stored = view.update(cx, |this, cx| {
+                this.panel_navigate_path(PanelId::from(0), &dir, cx);
+                three_bookmarks(this, &dir)
+            });
+            window.render_frame(cx);
+            begin_bookmark_rename(window, cx, 1);
+            let this = view.read(cx);
+            assert_eq!(
+                this.sidebar_state.bookmark_rename.as_deref(),
+                Some(stored[1].as_str())
+            );
+            // The row now holds the input, pre-filled with the folder name.
+            let input = this.sidebar_state.bookmark_rename_input.clone();
+            assert_eq!(input.read(cx).value().as_ref(), "b");
+            window.input("Work", cx);
+            stored
+        })
+        .unwrap();
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let this = view.read(cx);
+        assert!(this.sidebar_state.bookmark_rename.is_none());
+        assert_eq!(
+            this.settings
+                .bookmark_labels
+                .get(&stored[1])
+                .map(String::as_str),
+            Some("Work")
+        );
+        assert_eq!(this.sidebar_bookmark_label(&stored[1]), "Work");
+        assert_eq!(this.sidebar_bookmark_label(&stored[0]), "a");
+        // Saved to disk, so it survives a restart.
+        let saved = crate::config::load_from(&this.config_store.settings_path());
+        assert_eq!(saved.bookmark_labels, this.settings.bookmark_labels);
+
+        // The Go To list shows the label too.
+        view.update(cx, |this, _| {
+            let labels: Vec<_> = this
+                .goto_suggestions()
+                .into_iter()
+                .filter(|s| s.section == Some(crate::GoToSection::Bookmarks))
+                .map(|s| s.label)
+                .collect();
+            assert!(labels.contains(&"Work".to_string()), "{labels:?}");
+        });
+
+        // Remove then Undo keeps the label.
+        view.update(cx, |this, cx| {
+            this.remove_bookmark_at(1, cx);
+            assert!(this.settings.bookmark_labels.is_empty());
+            this.undo_bookmark_removal();
+            assert_eq!(this.sidebar_bookmark_label(&stored[1]), "Work");
+        });
+
+        // Escape cancels without changing anything.
+        window.render_frame(cx);
+        begin_bookmark_rename(window, cx, 1);
+        window.input("Nope", cx);
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(view.read(cx).sidebar_state.bookmark_rename.is_none());
+        assert_eq!(view.read(cx).sidebar_bookmark_label(&stored[1]), "Work");
+
+        // An empty name clears back to the folder name.
+        begin_bookmark_rename(window, cx, 1);
+        let input = view.read(cx).sidebar_state.bookmark_rename_input.clone();
+        input.update(cx, |state, cx| state.set_value("", window, cx));
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).sidebar_bookmark_label(&stored[1]), "b");
+        assert!(view.read(cx).settings.bookmark_labels.is_empty());
+
+        // Clearing the bookmarks drops labels too.
+        view.update(cx, |this, _| {
+            this.set_bookmark_label(&stored[0], "A!");
+            assert_eq!(this.settings.bookmark_labels.len(), 1);
+            crate::clear_saved_state(&mut this.settings, "bookmarks");
+            assert!(this.settings.bookmark_labels.is_empty());
+        });
+    })
+    .unwrap();
+}
+
+#[test]
+fn settings_load_with_and_without_bookmark_labels() {
+    let settings = crate::config::Settings {
+        bookmarks: vec!["C:\\a".into()],
+        ..Default::default()
+    };
+    let mut value = serde_json::to_value(&settings).unwrap();
+    assert!(
+        value.get("bookmark_labels").is_none(),
+        "empty labels are not written"
+    );
+    // A settings file from before labels existed loads with none.
+    let without: crate::config::Settings = serde_json::from_value(value.clone()).unwrap();
+    assert!(without.bookmark_labels.is_empty());
+    value["bookmark_labels"] = serde_json::json!({"C:\\a": "Work"});
+    let with: crate::config::Settings = serde_json::from_value(value).unwrap();
+    assert_eq!(
+        with.bookmark_labels.get("C:\\a").map(String::as_str),
+        Some("Work")
+    );
+    let back: crate::config::Settings =
+        serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+    assert_eq!(back.bookmark_labels, with.bookmark_labels);
+}

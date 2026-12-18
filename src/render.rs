@@ -615,6 +615,11 @@ impl Render for Drift {
             ))
             .capture_action(cx.listener(
                 |this, _: &gpui_kit::component::input::Escape, window, cx| {
+                    if this.sidebar_state.bookmark_rename.is_some() {
+                        this.cancel_bookmark_rename(window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                     if this.rename.inline.is_some() && this.overlays.is(Overlay::CommandPalette) {
                         this.finish_inline_palette(false, window, cx);
                         cx.stop_propagation();

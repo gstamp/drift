@@ -243,7 +243,8 @@ impl Drift {
         for path in self.settings.bookmarks.iter().rev() {
             suggestions.push(GoToSuggestion::in_section(
                 path.clone(),
-                self.path_short_label(path),
+                self.bookmark_custom_label(path)
+                    .map_or_else(|| self.path_short_label(path), str::to_owned),
                 location_detail(path),
                 true,
                 GoToSection::Bookmarks,

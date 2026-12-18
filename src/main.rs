@@ -493,7 +493,10 @@ fn quick_commands_popup_origin(
 
 fn clear_saved_state(settings: &mut config::Settings, category: &str) {
     match category {
-        "bookmarks" => settings.bookmarks.clear(),
+        "bookmarks" => {
+            settings.bookmarks.clear();
+            settings.bookmark_labels.clear();
+        }
         "recents" => {
             settings.recents.clear();
             settings.recent_items.clear();
@@ -796,6 +799,13 @@ struct FileDrag {
     paths: Vec<PathBuf>,
     /// Items on a phone or camera. They have no filesystem paths.
     portable: Vec<portable_transfer::PortableSource>,
+}
+
+/// Payload for dragging a sidebar bookmark row to reorder it.
+#[derive(Clone)]
+struct BookmarkDrag {
+    index: usize,
+    label: String,
 }
 
 #[derive(Clone)]
@@ -1524,6 +1534,17 @@ impl Drift {
         let s1 = watch_input(window, cx, &sidebar_filter, |this, v| {
             this.sidebar.set_text(v)
         });
+        let bookmark_rename_input = new_input(window, cx, "Bookmark name");
+        let s_bm_rename = cx.subscribe_in(
+            &bookmark_rename_input,
+            window,
+            |this: &mut Drift, _, event: &InputEvent, window, cx| {
+                // Enter commits. Losing focus (a click elsewhere) commits too.
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.commit_bookmark_rename(window, cx);
+                }
+            },
+        );
         let s14 = watch_input(window, cx, &tab_switcher_filter, |this, v| {
             this.pickers.tab_switcher.set_text(v);
             this.pickers.tab_switcher_sel = 0;
@@ -1897,6 +1918,7 @@ impl Drift {
                 cloud_storage_roots_rx,
             ),
             sidebar_state: state::sidebar::Sidebar::new(
+                bookmark_rename_input,
                 sidebar_collapsed,
                 sidebar_display_width,
                 hide_bookmarks,
@@ -1934,6 +1956,7 @@ impl Drift {
                 s12,
                 s13,
                 s14,
+                s_bm_rename,
             ],
         };
         let ids: Vec<PanelId> = app.panels.keys().copied().collect();

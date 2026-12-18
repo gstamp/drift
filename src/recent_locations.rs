@@ -156,6 +156,7 @@ impl Drift {
             return;
         }
         let stored = self.settings.bookmarks.remove(index);
+        let custom_label = self.settings.bookmark_labels.remove(&stored);
         let path = PathBuf::from(&stored);
         let label = bookmark_label(&path);
         let message = format!("Removed bookmark \"{label}\"");
@@ -175,6 +176,7 @@ impl Drift {
         });
         self.chrome.bookmark_undo = Some(BookmarkUndo {
             path: stored,
+            custom_label,
             index,
             label,
             message,
@@ -205,6 +207,11 @@ impl Drift {
         {
             let at = undo.index.min(self.settings.bookmarks.len());
             self.settings.bookmarks.insert(at, undo.path.clone());
+            if let Some(custom) = undo.custom_label.clone() {
+                self.settings
+                    .bookmark_labels
+                    .insert(undo.path.clone(), custom);
+            }
             self.record_bookmark_motion(Path::new(&undo.path), true);
             self.save_settings();
         }
@@ -227,6 +234,154 @@ impl Drift {
         }
         self.settings.bookmarks.swap(index, target);
         self.save_settings();
+    }
+
+    /// The label a bookmark shows: its custom label, else `None`.
+    pub(crate) fn bookmark_custom_label(&self, stored: &str) -> Option<&str> {
+        self.settings
+            .bookmark_labels
+            .get(stored)
+            .map(String::as_str)
+            .filter(|label| !label.is_empty())
+    }
+
+    /// The text of a bookmark's sidebar row.
+    pub(crate) fn sidebar_bookmark_label(&self, stored: &str) -> String {
+        if let Some(custom) = self.bookmark_custom_label(stored) {
+            custom.to_owned()
+        } else if self
+            .settings
+            .sidebar_path_groups
+            .iter()
+            .any(|group| group == "Bookmarks")
+        {
+            stored.to_owned()
+        } else {
+            self.path_short_label(stored)
+        }
+    }
+
+    /// Sets or clears (empty or whitespace-only text) a bookmark's custom label.
+    pub(crate) fn set_bookmark_label(&mut self, stored: &str, label: &str) {
+        if !self.settings.bookmarks.iter().any(|item| item == stored) {
+            return;
+        }
+        let label = label.trim();
+        if label.is_empty() {
+            self.settings.bookmark_labels.remove(stored);
+        } else {
+            self.settings
+                .bookmark_labels
+                .insert(stored.to_owned(), label.to_owned());
+        }
+        self.save_settings();
+    }
+
+    /// Adds the folders among `paths` as bookmarks, at `at` (or at the end).
+    /// Files, archive and virtual locations, and folders already bookmarked are
+    /// ignored. Returns how many were added. The folder check runs once, here
+    /// at the drop, never while the drag hovers.
+    pub(crate) fn add_bookmarks_from_drop(
+        &mut self,
+        paths: &[PathBuf],
+        at: Option<usize>,
+    ) -> usize {
+        let mut added: Vec<PathBuf> = Vec::new();
+        for path in paths {
+            let key = path.to_string_lossy();
+            if crate::archives::is_location(path)
+                || self.is_bookmarked(path)
+                || added
+                    .iter()
+                    .any(|seen| same_bookmark_path(&seen.to_string_lossy(), &key))
+                || !path.is_dir()
+            {
+                continue;
+            }
+            added.push(path.clone());
+        }
+        if added.is_empty() {
+            return 0;
+        }
+        let at = at.unwrap_or(usize::MAX).min(self.settings.bookmarks.len());
+        self.settings.bookmarks.splice(
+            at..at,
+            added.iter().map(|path| path.to_string_lossy().into_owned()),
+        );
+        self.chrome.status_message = Some(match added.as_slice() {
+            [only] => format!("Bookmarked \"{}\"", bookmark_label(only)),
+            many => format!("Bookmarked {} folders", many.len()),
+        });
+        if let Some(last) = added.last() {
+            self.record_bookmark_motion(last, true);
+        }
+        self.save_settings();
+        added.len()
+    }
+
+    /// Moves the bookmark at `from` so it ends up at index `to`.
+    pub(crate) fn reorder_bookmark(&mut self, from: usize, to: usize) {
+        let len = self.settings.bookmarks.len();
+        if from >= len || to >= len || from == to {
+            return;
+        }
+        let item = self.settings.bookmarks.remove(from);
+        self.settings.bookmarks.insert(to, item);
+        self.save_settings();
+    }
+
+    /// Starts renaming a bookmark's label in its sidebar row.
+    pub(crate) fn start_bookmark_rename(
+        &mut self,
+        stored: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.settings.bookmarks.iter().any(|item| item == stored) {
+            return;
+        }
+        let current = self
+            .bookmark_custom_label(stored)
+            .map_or_else(|| self.path_short_label(stored), str::to_owned);
+        self.close_overlays();
+        self.sidebar_state.bookmark_rename = Some(stored.to_owned());
+        let input = self.sidebar_state.bookmark_rename_input.clone();
+        input.update(cx, |state, cx| {
+            state.set_value(current, window, cx);
+            state.select_all(window, cx);
+        });
+        let handle = input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// Applies the edited label. Empty text clears back to the folder name.
+    pub(crate) fn commit_bookmark_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(stored) = self.sidebar_state.bookmark_rename.take() else {
+            return;
+        };
+        let text = self
+            .sidebar_state
+            .bookmark_rename_input
+            .read(cx)
+            .value()
+            .to_string();
+        // Typing back the folder's own name is no custom label at all.
+        let text = if text.trim() == self.path_short_label(&stored) {
+            String::new()
+        } else {
+            text
+        };
+        self.set_bookmark_label(&stored, &text);
+        window.focus(&self.chrome.focus_handle, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_bookmark_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_state.bookmark_rename.take().is_some() {
+            window.focus(&self.chrome.focus_handle, cx);
+            cx.notify();
+        }
     }
 
     /// Starts the add or remove animation. Every way of toggling a bookmark
