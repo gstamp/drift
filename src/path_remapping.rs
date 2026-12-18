@@ -180,11 +180,8 @@ impl Drift {
             let anchor = panel.selection.anchor().map(remap_location);
             panel.selection.replace(items, anchor);
         }
-        for values in [
-            &mut self.settings.bookmarks,
-            &mut self.settings.recents,
-            &mut self.settings.recent_items,
-        ] {
+        self.remap_bookmarks(remap_key);
+        for values in [&mut self.settings.recents, &mut self.settings.recent_items] {
             for value in values.iter_mut() {
                 if let Some(key) = remap_key(value) {
                     *value = key;
@@ -270,11 +267,12 @@ impl Drift {
         for pending in self.session.pending_tab_restores.values_mut() {
             remap_closed_tab_snapshot(&mut pending.snapshot, moves);
         }
-        for paths in [
-            &mut self.settings.bookmarks,
-            &mut self.settings.recents,
-            &mut self.settings.recent_items,
-        ] {
+        self.remap_bookmarks(|value| {
+            moves
+                .remap(Path::new(value))
+                .map(|path| path.to_string_lossy().into_owned())
+        });
+        for paths in [&mut self.settings.recents, &mut self.settings.recent_items] {
             for value in paths.iter_mut() {
                 remap_string_path(value, moves);
             }

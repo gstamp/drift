@@ -375,17 +375,14 @@ impl Drift {
         presence: motion::PopupMotion,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let bookmarked = self
-            .panel_directory(id)
-            .is_some_and(|path| self.is_bookmarked(&path));
-        let bookmark_label = if bookmarked {
-            "Remove bookmark"
-        } else {
-            "Bookmark this folder"
-        };
+        // Only offered where `bookmark.toggle` would act, using the panel's
+        // cached eligibility.
+        let bookmark_label = self
+            .bookmark_target(id)
+            .map(|path| recent_locations::bookmark_toggle_label(self.is_bookmarked(&path)));
         let mut menu_items: Vec<(String, String, Option<u64>, bool)> = [
             ("m-open", "Open"),
-            ("m-pin", bookmark_label),
+            ("m-bookmark", bookmark_label.unwrap_or_default()),
             ("m-term", "Open in Terminal"),
             ("m-copy", "Copy as path"),
             ("m-cut", "Cut"),
@@ -399,6 +396,7 @@ impl Drift {
             ("m-explorer", "Show in File Explorer"),
         ]
         .into_iter()
+        .filter(|(mid, _)| *mid != "m-bookmark" || bookmark_label.is_some())
         .map(|(id, label)| (id.to_string(), label.to_string(), None, false))
         .collect();
         for action in &self.settings.shell_actions {
@@ -438,6 +436,7 @@ impl Drift {
                         let menu_label = label.clone();
                         div()
                             .id(SharedString::from(format!("mwrap-{mid}")))
+                            .test_support()
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
@@ -457,7 +456,7 @@ impl Drift {
                                 }
                                 let action = match mid.as_str() {
                                     "m-open" => "file.open",
-                                    "m-pin" => "bookmark.toggle",
+                                    "m-bookmark" => "bookmark.toggle",
                                     "m-term" => "file.terminal",
                                     "m-copy" => "file.copy-path",
                                     "m-cut" => "file.cut",

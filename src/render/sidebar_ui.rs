@@ -1,6 +1,11 @@
 use super::panel_layout::bounds_tracker;
 use super::*;
 
+/// One option of the bookmark row popup: `py_1` padding around a `text_sm` line.
+const BOOKMARK_POPUP_ROW: f32 = 28.0;
+/// The popup's own `p_1` padding and border.
+const BOOKMARK_POPUP_PADDING: f32 = 10.0;
+
 impl Drift {
     fn cloud_storage_sidebar_rows(
         &self,
@@ -551,14 +556,24 @@ impl Drift {
                 }))
                 // Folders dropped on the header are added at the end. A bookmark
                 // dropped here goes to the top.
-                .drag_over::<FileDrag>(drop_highlight(palette))
+                .drag_over::<FileDrag>(file_drop_highlight(palette))
                 .drag_over::<BookmarkDrag>(drop_highlight(palette))
+                .on_drag_move::<FileDrag>(cx.listener(
+                    |this, event: &DragMoveEvent<FileDrag>, _, cx| {
+                        // Once per drag: does it carry a folder worth a drop line?
+                        if !this.sidebar_state.file_drag_has_folder
+                            && !event.drag(cx).folders.is_empty()
+                        {
+                            this.sidebar_state.file_drag_has_folder = true;
+                            cx.notify();
+                        }
+                    },
+                ))
                 .on_drop(cx.listener(|this, payload: &FileDrag, _, cx| {
-                    this.add_bookmarks_from_drop(&payload.paths, None);
+                    this.add_bookmarks_from_drop(&payload.paths, &payload.folders, None);
                     cx.notify();
                 }))
                 .on_drop(cx.listener(|this, payload: &BookmarkDrag, _, cx| {
-                    this.sidebar_state.bookmark_drag_from = None;
                     this.reorder_bookmark(payload.index, 0);
                     cx.notify();
                 }))
@@ -624,10 +639,15 @@ impl Drift {
                         .when(bottom, |el| el.bottom_0())
                         .when(!bottom, |el| el.top_0())
                 };
-                let file_line = line("file", false)
-                    .group_drag_over::<FileDrag>(group.clone(), |s| s.bg(accent(palette)));
-                let move_line = line("move", below)
-                    .group_drag_over::<BookmarkDrag>(group.clone(), |s| s.bg(accent(palette)));
+                // Drop lines exist only while a drag that could use them is on.
+                let file_line = self.sidebar_state.file_drag_has_folder.then(|| {
+                    line("file", false)
+                        .group_drag_over::<FileDrag>(group.clone(), |s| s.bg(accent(palette)))
+                });
+                let move_line = self.sidebar_state.bookmark_drag_from.is_some().then(|| {
+                    line("move", below)
+                        .group_drag_over::<BookmarkDrag>(group.clone(), |s| s.bg(accent(palette)))
+                });
                 // Only the bookmark just added animates in, and only once.
                 let entrance = self
                     .chrome
@@ -701,9 +721,10 @@ impl Drift {
                                         let view = cx.entity();
                                         move |payload: &BookmarkDrag, _, _, cx| {
                                             let from = payload.index;
-                                            view.update(cx, |this, cx| {
+                                            // Starting a drag redraws the window; the
+                                            // frame clears this when the drag ends.
+                                            view.update(cx, |this, _| {
                                                 this.sidebar_state.bookmark_drag_from = Some(from);
-                                                cx.notify();
                                             });
                                             cx.new(|_| TabDragGhost(payload.label.clone(), palette))
                                         }
@@ -712,18 +733,21 @@ impl Drift {
                                 // Folders dropped here are inserted before this row;
                                 // a dragged bookmark takes this row's place.
                                 .on_drop(cx.listener(move |this, payload: &FileDrag, _, cx| {
-                                    this.add_bookmarks_from_drop(&payload.paths, Some(index));
+                                    this.add_bookmarks_from_drop(
+                                        &payload.paths,
+                                        &payload.folders,
+                                        Some(index),
+                                    );
                                     cx.notify();
                                 }))
                                 .on_drop(cx.listener(move |this, payload: &BookmarkDrag, _, cx| {
-                                    this.sidebar_state.bookmark_drag_from = None;
                                     this.reorder_bookmark(payload.index, index);
                                     cx.notify();
                                 }))
                         })
                         .relative()
-                        .child(file_line)
-                        .child(move_line)
+                        .children(file_line)
+                        .children(move_line)
                         .child(el)
                         .into_any_element(),
                 );
@@ -748,9 +772,9 @@ impl Drift {
                 div()
                     .id("bm-empty-hint")
                     .test_support()
-                    .drag_over::<FileDrag>(drop_highlight(self.palette))
+                    .drag_over::<FileDrag>(file_drop_highlight(self.palette))
                     .on_drop(cx.listener(|this, payload: &FileDrag, _, cx| {
-                        this.add_bookmarks_from_drop(&payload.paths, None);
+                        this.add_bookmarks_from_drop(&payload.paths, &payload.folders, None);
                         cx.notify();
                     }))
                     .mx_1()
@@ -1473,14 +1497,19 @@ impl Drift {
             .iter()
             .position(|item| item == stored)?;
         let last = self.settings.bookmarks.len() - 1;
-        let options = [
+        // Renaming happens in the row's own input, which the collapsed rail has no room for.
+        let options: Vec<_> = [
             ("open", "Open", true),
             ("open-tab", "Open in New Tab", true),
-            ("rename", "Rename…", true),
+            ("rename", "Rename…", !self.sidebar_state.collapsed),
             ("up", "Move Up", index > 0),
             ("down", "Move Down", index < last),
-            ("remove", "Remove Bookmark", true),
-        ];
+            ("remove", recent_locations::REMOVE_BOOKMARK, true),
+        ]
+        .into_iter()
+        .filter(|(action, _, enabled)| *action != "rename" || *enabled)
+        .collect();
+        let height = options.len() as f32 * BOOKMARK_POPUP_ROW + BOOKMARK_POPUP_PADDING;
         let rows = options
             .into_iter()
             .map(|(action, label, enabled)| {
@@ -1541,7 +1570,7 @@ impl Drift {
             })
             .collect::<Vec<_>>();
         let x = f32::from(anchor.x).min((f32::from(window.bounds().size.width) - 220.0).max(0.0));
-        let y = f32::from(anchor.y).min((f32::from(window.bounds().size.height) - 200.0).max(0.0));
+        let y = f32::from(anchor.y).min((f32::from(window.bounds().size.height) - height).max(0.0));
         Some(
             overlay::dismiss_layer("sidebar-bookmark-dismiss")
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1660,6 +1689,22 @@ fn drop_highlight<T: 'static>(
         style
             .bg(accent(palette).alpha(0.12))
             .border_color(accent(palette))
+    }
+}
+
+/// The tint a file drag gets over a bookmark target, but only when the drag
+/// carries a folder: otherwise a drop would add nothing.
+fn file_drop_highlight(
+    palette: config::Resolved,
+) -> impl Fn(StyleRefinement, &FileDrag, &mut Window, &mut App) -> StyleRefinement {
+    move |style, drag, _, _| {
+        if drag.folders.is_empty() {
+            style
+        } else {
+            style
+                .bg(accent(palette).alpha(0.12))
+                .border_color(accent(palette))
+        }
     }
 }
 

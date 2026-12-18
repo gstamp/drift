@@ -599,7 +599,10 @@ pub(crate) fn palette_actions() -> Vec<(Command, &'static str)> {
         (Command::FileProperties, "Properties"),
         (Command::FileReveal, "Show in File Explorer"),
         (Command::FilePin, "Toggle bookmark for selected folder"),
-        (Command::BookmarkToggle, "Bookmark current folder"),
+        (
+            Command::BookmarkToggle,
+            "Toggle bookmark for current folder",
+        ),
         (Command::InspectorToggle, "Toggle preview"),
         (Command::Refresh, "Refresh folder"),
         (Command::GitStatusRefresh, "Git Status"),

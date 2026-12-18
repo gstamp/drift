@@ -483,6 +483,9 @@ pub struct PanelView {
     pub active_tab: usize,
     pub current: String,
     pub current_path: Option<PathBuf>,
+    /// Whether `current_path` can be bookmarked, remembered with the path it
+    /// was worked out for so render never repeats the archive lookup.
+    bookmark_cache: std::cell::RefCell<Option<(PathBuf, bool)>>,
     /// The panel's one selection, keyed by row location, for every view (P2.2).
     pub selection: Selection,
     /// The Columns column the selection is in. Selecting in another column
@@ -595,6 +598,23 @@ pub(crate) fn item_visible(
 }
 
 impl PanelView {
+    /// The folder this panel shows, when it can be bookmarked. The answer is
+    /// worked out once per location, so render can ask every frame.
+    pub(crate) fn bookmarkable_directory(&self) -> Option<&Path> {
+        let path = self.current_path.as_deref()?;
+        let mut cache = self.bookmark_cache.borrow_mut();
+        let eligible = match cache.as_ref() {
+            Some((cached, eligible)) if cached == path => *eligible,
+            _ => {
+                let eligible =
+                    !fs::is_recycle_bin_path(path) && crate::recent_locations::can_bookmark(path);
+                *cache = Some((path.to_path_buf(), eligible));
+                eligible
+            }
+        };
+        eligible.then_some(path)
+    }
+
     /// Build a leaf over `start_key` with an initial filter input.
     pub fn build(
         window: &mut Window,
@@ -632,6 +652,7 @@ impl PanelView {
             active_tab: 0,
             current: start_key.to_string(),
             current_path: start_path,
+            bookmark_cache: std::cell::RefCell::new(None),
             selection: Selection::new(),
             column_selection_parent: None,
             column_pending_first_item: None,

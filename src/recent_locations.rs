@@ -119,8 +119,10 @@ impl Drift {
     /// The folder a panel shows, when it can be bookmarked. This PC, portable
     /// devices, the Recycle Bin and folders inside archives have no such folder.
     pub(super) fn bookmark_target(&self, id: PanelId) -> Option<PathBuf> {
-        self.panel_directory(id)
-            .filter(|path| !crate::archives::is_location(path))
+        self.panels
+            .get(&id)?
+            .bookmarkable_directory()
+            .map(Path::to_path_buf)
     }
 
     /// Whether `path` is one of the saved bookmarks, compared as Windows paths.
@@ -156,10 +158,12 @@ impl Drift {
             return;
         }
         let stored = self.settings.bookmarks.remove(index);
+        if self.sidebar_state.bookmark_rename.as_deref() == Some(stored.as_str()) {
+            self.sidebar_state.bookmark_rename = None;
+        }
         let custom_label = self.settings.bookmark_labels.remove(&stored);
         let path = PathBuf::from(&stored);
-        let label = bookmark_label(&path);
-        let message = format!("Removed bookmark \"{label}\"");
+        let message = format!("Removed bookmark \"{}\"", bookmark_label(&path));
         self.chrome.status_message = Some(message.clone());
         // One one-shot timer per removal; replacing the undo cancels the old one.
         let expiry = cx.spawn(async move |this, cx| {
@@ -178,7 +182,6 @@ impl Drift {
             path: stored,
             custom_label,
             index,
-            label,
             message,
             _expiry: expiry,
         });
@@ -215,12 +218,40 @@ impl Drift {
             self.record_bookmark_motion(Path::new(&undo.path), true);
             self.save_settings();
         }
-        self.chrome.status_message = Some(format!("Restored bookmark \"{}\"", undo.label));
+        self.chrome.status_message = Some(format!(
+            "Restored bookmark \"{}\"",
+            bookmark_label(Path::new(&undo.path))
+        ));
+    }
+
+    /// Points bookmarks at their new paths after folders were renamed or
+    /// moved, keeping each custom label and a pending Undo with its bookmark.
+    pub(crate) fn remap_bookmarks(&mut self, remap: impl Fn(&str) -> Option<String>) {
+        for value in &mut self.settings.bookmarks {
+            if let Some(key) = remap(value) {
+                *value = key;
+            }
+        }
+        if !self.settings.bookmark_labels.is_empty() {
+            self.settings.bookmark_labels = std::mem::take(&mut self.settings.bookmark_labels)
+                .into_iter()
+                .map(|(key, label)| (remap(&key).unwrap_or(key), label))
+                .collect();
+        }
+        if let Some(undo) = self.chrome.bookmark_undo.as_mut() {
+            if let Some(key) = remap(&undo.path) {
+                undo.path = key;
+            }
+        }
+        if let Some(rename) = self.sidebar_state.bookmark_rename.as_mut() {
+            if let Some(key) = remap(rename) {
+                *rename = key;
+            }
+        }
     }
 
     /// Moves the bookmark at `index` one place up or down.
     pub(crate) fn move_bookmark(&mut self, index: usize, down: bool) {
-        let len = self.settings.bookmarks.len();
         let target = if down {
             index + 1
         } else {
@@ -229,11 +260,7 @@ impl Drift {
                 None => return,
             }
         };
-        if index >= len || target >= len {
-            return;
-        }
-        self.settings.bookmarks.swap(index, target);
-        self.save_settings();
+        self.reorder_bookmark(index, target);
     }
 
     /// The label a bookmark shows: its custom label, else `None`.
@@ -279,28 +306,41 @@ impl Drift {
 
     /// Adds the folders among `paths` as bookmarks, at `at` (or at the end).
     /// Files, archive and virtual locations, and folders already bookmarked are
-    /// ignored. Returns how many were added. The folder check runs once, here
-    /// at the drop, never while the drag hovers.
+    /// ignored; `folders` is what the drag source knew to be a folder, so the
+    /// drop never stats the disk. Returns how many were added, and says why
+    /// when none were.
     pub(crate) fn add_bookmarks_from_drop(
         &mut self,
         paths: &[PathBuf],
+        folders: &[PathBuf],
         at: Option<usize>,
     ) -> usize {
         let mut added: Vec<PathBuf> = Vec::new();
-        for path in paths {
+        let mut already = false;
+        for path in paths.iter().filter(|path| folders.contains(path)) {
             let key = path.to_string_lossy();
-            if crate::archives::is_location(path)
-                || self.is_bookmarked(path)
+            if !can_bookmark(path) {
+                continue;
+            }
+            if self.is_bookmarked(path)
                 || added
                     .iter()
                     .any(|seen| same_bookmark_path(&seen.to_string_lossy(), &key))
-                || !path.is_dir()
             {
+                already = true;
                 continue;
             }
             added.push(path.clone());
         }
         if added.is_empty() {
+            self.chrome.status_message = Some(
+                if already {
+                    "Already bookmarked"
+                } else {
+                    "Only folders can be bookmarked"
+                }
+                .into(),
+            );
             return 0;
         }
         let at = at.unwrap_or(usize::MAX).min(self.settings.bookmarks.len());
@@ -377,6 +417,51 @@ impl Drift {
         cx.notify();
     }
 
+    /// Whether a rename input is on screen: the bookmark still exists and its
+    /// row is drawn, which needs the expanded sidebar, an open Bookmarks group
+    /// and a filter that does not hide it.
+    pub(crate) fn bookmark_rename_showing(&self) -> bool {
+        let Some(stored) = self.sidebar_state.bookmark_rename.as_deref() else {
+            return false;
+        };
+        if self.sidebar_state.collapsed
+            || self.sidebar_state.hide_bookmarks
+            || !self.settings.quick_access_visible
+            || !self.settings.bookmarks.iter().any(|item| item == stored)
+        {
+            return false;
+        }
+        let query = self.sidebar.text().to_lowercase();
+        query.is_empty()
+            || self
+                .sidebar_bookmark_label(stored)
+                .to_lowercase()
+                .contains(&query)
+            || stored.to_lowercase().contains(&query)
+    }
+
+    /// Drops a rename whose input is no longer drawn, so it cannot linger and
+    /// swallow the next click or Escape. Run at the top of each frame.
+    pub(crate) fn drop_hidden_bookmark_rename(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sidebar_state.bookmark_rename.is_some() && !self.bookmark_rename_showing() {
+            self.sidebar_state.bookmark_rename = None;
+        }
+        if self.sidebar_state.bookmark_rename.is_none() {
+            let input = self
+                .sidebar_state
+                .bookmark_rename_input
+                .read(cx)
+                .focus_handle(cx);
+            if input.is_focused(window) {
+                window.focus(&self.chrome.focus_handle, cx);
+            }
+        }
+    }
+
     pub(crate) fn cancel_bookmark_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sidebar_state.bookmark_rename.take().is_some() {
             window.focus(&self.chrome.focus_handle, cx);
@@ -409,6 +494,24 @@ impl Drift {
         }
         self.chrome.bookmark_motion = None;
         false
+    }
+}
+
+/// Whether a folder can be bookmarked at all: archives and the folders inside
+/// them cannot. Every way of bookmarking asks this one question.
+pub(crate) fn can_bookmark(path: &Path) -> bool {
+    !crate::archives::is_location(path)
+}
+
+/// Wording for adding or removing a bookmark, shared by every menu and tooltip.
+pub(crate) const ADD_BOOKMARK: &str = "Add to Bookmarks";
+pub(crate) const REMOVE_BOOKMARK: &str = "Remove from Bookmarks";
+
+pub(crate) fn bookmark_toggle_label(bookmarked: bool) -> &'static str {
+    if bookmarked {
+        REMOVE_BOOKMARK
+    } else {
+        ADD_BOOKMARK
     }
 }
 

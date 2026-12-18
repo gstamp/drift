@@ -23,6 +23,9 @@ pub(crate) struct Sidebar {
     pub(crate) bookmark_rename_input: Entity<InputState>,
     /// Index of the bookmark being dragged to reorder, for the drop indicator.
     pub(crate) bookmark_drag_from: Option<usize>,
+    /// Whether the file drag in flight carries a folder, so a drop on
+    /// Bookmarks could add something. Cleared when the drag ends.
+    pub(crate) file_drag_has_folder: bool,
     pub(crate) hide_bookmarks: bool,
     pub(crate) hide_recents: bool,
     pub(crate) hide_storage: bool,
@@ -52,6 +55,7 @@ impl Sidebar {
             bookmark_rename: None,
             bookmark_rename_input,
             bookmark_drag_from: None,
+            file_drag_has_folder: false,
             hide_bookmarks,
             hide_recents,
             hide_storage,

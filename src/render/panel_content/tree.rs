@@ -36,6 +36,11 @@ impl Drift {
             .filter(|path| selected_set.contains(*path))
             .cloned()
             .collect();
+        let selected_folders: Vec<PathBuf> = rows
+            .iter()
+            .filter(|(path, entry, _)| entry.is_folder && selected_set.contains(path))
+            .map(|(path, _, _)| path.clone())
+            .collect();
         let show_selection_boxes = selection_indicator::should_show_checkbox(
             selection_boxes_setting,
             selected_paths.len(),
@@ -152,8 +157,16 @@ impl Drift {
                     } else {
                         vec![path.clone()]
                     };
+                    let drag_folders = if is_selected {
+                        selected_folders.clone()
+                    } else if is_folder {
+                        vec![path.clone()]
+                    } else {
+                        Vec::new()
+                    };
                     let drag_payload = FileDrag {
                         paths: drag_paths,
+                        folders: drag_folders,
                         portable: Vec::new(),
                     };
                     let icon_group = SharedString::from(format!("tree-{id}-{}", path.display()));

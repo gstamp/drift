@@ -34,7 +34,6 @@ pub(crate) struct BookmarkUndo {
     pub(crate) custom_label: Option<String>,
     /// Where the bookmark sat, so Undo restores the same order.
     pub(crate) index: usize,
-    pub(crate) label: String,
     /// The status message this Undo belongs to; once the status shows anything
     /// else the offer is stale.
     pub(crate) message: String,

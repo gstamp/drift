@@ -411,6 +411,7 @@ fn dragging_device_rows_onto_a_pc_folder_copies_them(cx: &mut TestAppContext) {
         view.update(cx, |this, cx| {
             let payload = FileDrag {
                 paths: Vec::new(),
+                folders: Vec::new(),
                 portable: this.panel_selected_portable(PanelId::from(0)),
             };
             // A drop that lands nowhere uses up its device items, so a later

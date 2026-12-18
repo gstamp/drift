@@ -35,11 +35,7 @@ impl Drift {
         } else {
             Icon::new(IconName::Bookmark)
         };
-        let label = if bookmarked {
-            "Remove bookmark"
-        } else {
-            "Bookmark this folder"
-        };
+        let label = recent_locations::bookmark_toggle_label(bookmarked);
         let element = address_button(SharedString::from(format!("p{id}-bookmark")), self.palette)
             .test_support()
             .relative()

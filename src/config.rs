@@ -1282,28 +1282,76 @@ pub fn load_from(path: &Path) -> Settings {
     // the breadcrumb show full folder names.
     normalize_stored_paths(&mut settings.recents);
     normalize_stored_paths(&mut settings.recent_items);
-    normalize_stored_paths(&mut settings.bookmarks);
+    normalize_bookmarks(&mut settings);
     settings
+}
+
+/// Expands short names in the bookmarks and keeps `bookmark_labels` in step:
+/// a label follows its bookmark to the expanded path, a bookmark that merges
+/// into an earlier one keeps that one's label, and labels that match no
+/// bookmark (compared as Windows paths) are dropped.
+pub(crate) fn normalize_bookmarks(settings: &mut Settings) {
+    let mut labels = std::mem::take(&mut settings.bookmark_labels);
+    let renamed = expand_stored_paths(&mut settings.bookmarks);
+    if !renamed.is_empty() {
+        let mut seen = std::collections::HashSet::new();
+        let mut moved = HashMap::new();
+        for (original, kept) in renamed {
+            let label = labels.remove(&original);
+            if seen.insert(kept.clone()) {
+                if let Some(label) = label {
+                    moved.insert(kept, label);
+                }
+            }
+        }
+        labels.extend(moved);
+    }
+    settings.bookmark_labels = settings
+        .bookmarks
+        .iter()
+        .filter_map(|bookmark| {
+            let label = labels.get(bookmark).or_else(|| {
+                labels
+                    .iter()
+                    .find(|(key, _)| crate::recent_locations::same_bookmark_path(key, bookmark))
+                    .map(|(_, label)| label)
+            })?;
+            Some((bookmark.clone(), label.clone()))
+        })
+        .collect();
 }
 
 /// Expand 8.3 short components in persisted path lists, preserving order and
 /// dropping entries that converge on the same long path.
 fn normalize_stored_paths(items: &mut Vec<String>) {
+    expand_stored_paths(items);
+}
+
+/// `normalize_stored_paths`, returning each original entry with the entry it
+/// became (the same one for duplicates). Empty when nothing needed expanding.
+fn expand_stored_paths(items: &mut Vec<String>) -> Vec<(String, String)> {
     if !items.iter().any(|item| item.contains('~')) {
-        return;
+        return Vec::new();
     }
     let mut seen = std::collections::HashSet::new();
     let mut normalized = Vec::with_capacity(items.len());
+    let mut renamed = Vec::with_capacity(items.len());
     for item in items.drain(..) {
         let expanded = crate::fs::long_path_for(Path::new(&item))
             .to_string_lossy()
             .into_owned();
-        let kept = if expanded == item { item } else { expanded };
+        let kept = if expanded == item {
+            item.clone()
+        } else {
+            expanded
+        };
+        renamed.push((item, kept.clone()));
         if seen.insert(kept.clone()) {
             normalized.push(kept);
         }
     }
     *items = normalized;
+    renamed
 }
 
 /// Save settings to a file (creates parent folders).

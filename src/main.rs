@@ -797,6 +797,9 @@ struct BatchRenameContext {
 #[derive(Clone)]
 struct FileDrag {
     paths: Vec<PathBuf>,
+    /// The members of `paths` known to be folders, filled by the drag source
+    /// from the rows it lists so drop targets never have to stat the disk.
+    folders: Vec<PathBuf>,
     /// Items on a phone or camera. They have no filesystem paths.
     portable: Vec<portable_transfer::PortableSource>,
 }

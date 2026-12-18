@@ -56,10 +56,12 @@ impl Drift {
                 .is_some_and(|path| fs::unc_server_path(path).is_some())
         {
             let mut entries = vec![self.context_menu_builtin("file.open", "Open")];
-            if menu.single_selected_folder {
-                entries.push(
-                    self.context_menu_builtin("file.pin", self.selected_folder_bookmark_label()),
-                );
+            if let Some(label) = menu
+                .single_selected_folder
+                .then(|| self.selected_folder_bookmark_label())
+                .flatten()
+            {
+                entries.push(self.context_menu_builtin("file.pin", label));
             }
             entries.extend([
                 self.context_menu_builtin("file.copy-path", "Copy as path"),
@@ -82,11 +84,8 @@ impl Drift {
                 entries.push(self.context_menu_builtin("file.paste", "Paste"));
             }
             if let Some(path) = self.bookmark_target(self.active) {
-                let label = if self.is_bookmarked(&path) {
-                    "Remove bookmark"
-                } else {
-                    "Bookmark this folder"
-                };
+                let label =
+                    crate::recent_locations::bookmark_toggle_label(self.is_bookmarked(&path));
                 entries.push(self.context_menu_builtin("bookmark.toggle", label));
             }
             entries.push(self.context_menu_builtin("file.terminal", "Open in Terminal"));
@@ -183,8 +182,12 @@ impl Drift {
                 .map(|entry| entry.label.to_lowercase())
                 .collect();
             let mut extras: Vec<(&str, String)> = Vec::new();
-            if menu.single_selected_folder {
-                extras.push(("file.pin", self.selected_folder_bookmark_label().into()));
+            if let Some(label) = menu
+                .single_selected_folder
+                .then(|| self.selected_folder_bookmark_label())
+                .flatten()
+            {
+                extras.push(("file.pin", label.into()));
             }
             let selected_archives: Vec<PathBuf> = self
                 .panel_selected_rows(self.active)
@@ -267,17 +270,17 @@ impl Drift {
         arrange_file_menu(entries, background)
     }
 
-    /// The label for the single selected folder: bookmarking it or removing its bookmark.
-    fn selected_folder_bookmark_label(&self) -> &'static str {
-        let bookmarked = self
-            .panel_selected_rows(self.active)
+    /// The label for the single selected folder: bookmarking it or removing
+    /// its bookmark. `None` when it cannot be bookmarked, such as a folder
+    /// inside an archive.
+    fn selected_folder_bookmark_label(&self) -> Option<&'static str> {
+        let rows = self.panel_selected_rows(self.active);
+        let (path, _) = rows
             .first()
-            .is_some_and(|(path, is_dir)| *is_dir && self.is_bookmarked(path));
-        if bookmarked {
-            "Remove from Bookmarks"
-        } else {
-            "Add to Bookmarks"
-        }
+            .filter(|(path, is_dir)| *is_dir && crate::recent_locations::can_bookmark(path))?;
+        Some(crate::recent_locations::bookmark_toggle_label(
+            self.is_bookmarked(path),
+        ))
     }
 
     fn context_menu_builtin(&self, action: &str, label: &str) -> ContextMenuEntry {

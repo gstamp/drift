@@ -40,6 +40,12 @@ impl Drift {
                 .map(|entry| dir.join(entry.view.name.as_ref()))
                 .filter(|path| selected_for_column.contains(path))
                 .collect();
+            let selected_folders: Vec<PathBuf> = entries
+                .iter()
+                .filter(|entry| entry.is_folder)
+                .map(|entry| dir.join(entry.view.name.as_ref()))
+                .filter(|path| selected_for_column.contains(path))
+                .collect();
             let show_selection_boxes = selection_indicator::should_show_checkbox(
                 selection_boxes_setting,
                 selected_paths.len(),
@@ -80,8 +86,16 @@ impl Drift {
                             } else {
                                 vec![path.clone()]
                             };
+                            let drag_folders = if is_selected {
+                                selected_folders.clone()
+                            } else if is_folder {
+                                vec![path.clone()]
+                            } else {
+                                Vec::new()
+                            };
                             let drag_payload = FileDrag {
                                 paths: drag_paths.clone(),
+                                folders: drag_folders,
                                 portable: Vec::new(),
                             };
                             let drop_target = Some(path.clone());

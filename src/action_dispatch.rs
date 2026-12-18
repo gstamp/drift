@@ -454,10 +454,16 @@ impl Drift {
                 let path = self
                     .panel_selected_rows(active)
                     .first()
-                    .and_then(|(path, is_dir)| is_dir.then(|| path.clone()))
-                    .or_else(|| self.panel_directory(active));
-                if let Some(path) = path {
-                    self.toggle_bookmark(&path, cx);
+                    .and_then(|(path, is_dir)| {
+                        (*is_dir && crate::recent_locations::can_bookmark(path))
+                            .then(|| path.clone())
+                    })
+                    .or_else(|| self.bookmark_target(active));
+                match path {
+                    Some(path) => self.toggle_bookmark(&path, cx),
+                    None => {
+                        self.chrome.status_message = Some("Open a folder to bookmark it".into())
+                    }
                 }
                 cx.notify();
             }

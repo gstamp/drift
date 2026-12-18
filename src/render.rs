@@ -215,10 +215,13 @@ impl Render for Drift {
         let _frame = startup_trace::frame();
         startup_trace::first_listing(|| !self.panel_visible(self.active).is_empty());
         self.cancel_stale_inline_rename(window, cx);
+        self.drop_hidden_bookmark_rename(window, cx);
         // A finished or cancelled drag leaves no event behind; drop its cue.
         if !cx.has_active_drag() {
             self.gestures.drag_cue = None;
             self.gestures.drag_sources.clear();
+            self.sidebar_state.bookmark_drag_from = None;
+            self.sidebar_state.file_drag_has_folder = false;
         }
         for image in self.thumbnails.retired.drain(..) {
             let _ = window.drop_image(image);
@@ -615,7 +618,7 @@ impl Render for Drift {
             ))
             .capture_action(cx.listener(
                 |this, _: &gpui_kit::component::input::Escape, window, cx| {
-                    if this.sidebar_state.bookmark_rename.is_some() {
+                    if this.bookmark_rename_showing() {
                         this.cancel_bookmark_rename(window, cx);
                         cx.stop_propagation();
                         return;

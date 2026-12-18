@@ -1319,11 +1319,14 @@ impl Drift {
                 .map(|(idx, _)| *idx)
                 .collect(),
         );
-        let selected_paths: Vec<PathBuf> = self
-            .panel_selected_rows(id)
-            .into_iter()
-            .map(|(path, _)| path)
+        let selected_rows = self.panel_selected_rows(id);
+        let selected_folders: Vec<PathBuf> = selected_rows
+            .iter()
+            .filter(|(_, is_dir)| *is_dir)
+            .map(|(path, _)| path.clone())
             .collect();
+        let selected_paths: Vec<PathBuf> =
+            selected_rows.into_iter().map(|(path, _)| path).collect();
         let selected_portable = self.panel_selected_portable(id);
         let show_selection_boxes = selection_indicator::should_show_checkbox(
             selection_boxes_setting,
@@ -1446,6 +1449,13 @@ impl Drift {
                                 entry.size_bytes,
                             );
                             let is_shortcut = !is_folder && Self::is_shortcut_name(name.as_ref());
+                            let drag_folders: Vec<PathBuf> = if is_selected {
+                                selected_folders.clone()
+                            } else if is_folder {
+                                path.iter().cloned().collect()
+                            } else {
+                                Vec::new()
+                            };
                             let drag_paths = if is_selected {
                                 selected_paths.clone()
                             } else {
@@ -1453,6 +1463,7 @@ impl Drift {
                             };
                             let drag = FileDrag {
                                 paths: drag_paths,
+                                folders: drag_folders,
                                 portable: crate::portable_ui::drag_items(
                                     &entry,
                                     is_selected,
@@ -1895,11 +1906,14 @@ impl Drift {
                     .collect::<HashSet<usize>>()
             })
             .unwrap_or_default();
-        let selected_paths: Vec<PathBuf> = self
-            .panel_selected_rows(id)
-            .into_iter()
-            .map(|(path, _)| path)
+        let selected_rows = self.panel_selected_rows(id);
+        let selected_folders: Vec<PathBuf> = selected_rows
+            .iter()
+            .filter(|(_, is_dir)| *is_dir)
+            .map(|(path, _)| path.clone())
             .collect();
+        let selected_paths: Vec<PathBuf> =
+            selected_rows.into_iter().map(|(path, _)| path).collect();
         let selected_portable = self.panel_selected_portable(id);
         let show_selection_boxes = selection_indicator::should_show_checkbox(
             selection_boxes_setting,
@@ -2000,6 +2014,13 @@ impl Drift {
                                 };
                                 let drop_target = path.clone();
                                 let drop_is_folder = is_folder;
+                                let drag_folders: Vec<PathBuf> = if is_sel {
+                                    selected_folders.clone()
+                                } else if is_folder {
+                                    path.iter().cloned().collect()
+                                } else {
+                                    Vec::new()
+                                };
                                 let drag_paths = if is_sel {
                                     selected_paths.clone()
                                 } else {
@@ -2007,6 +2028,7 @@ impl Drift {
                                 };
                                 let drag = FileDrag {
                                     paths: drag_paths,
+                                    folders: drag_folders,
                                     portable: crate::portable_ui::drag_items(
                                         &f,
                                         is_sel,
@@ -2449,6 +2471,13 @@ impl Drift {
                         let shell_type_name = this.shell_type_name_for(name.as_ref(), is_folder);
                         let drop_target = path.clone();
                         let drop_is_folder = is_folder;
+                        let drag_folders: Vec<PathBuf> = if is_sel {
+                            selected_folders.clone()
+                        } else if is_folder {
+                            path.iter().cloned().collect()
+                        } else {
+                            Vec::new()
+                        };
                         let drag_paths = if is_sel {
                             selected_paths.clone()
                         } else {
@@ -2456,6 +2485,7 @@ impl Drift {
                         };
                         let drag = FileDrag {
                             paths: drag_paths,
+                            folders: drag_folders,
                             portable: crate::portable_ui::drag_items(f, is_sel, &selected_portable),
                         };
                         let column_cells: Vec<AnyElement> = visible_detail_columns
