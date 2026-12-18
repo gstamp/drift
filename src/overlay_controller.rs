@@ -12,6 +12,7 @@ impl Drift {
         // One popup at a time: closing the current overlay clears its data.
         self.close_overlay();
         self.sidebar_state.group_menu = None;
+        self.servers.menu = None;
         self.view_peek = None;
         self.set_context_menu(None);
         self.details_columns_menu_open = None;

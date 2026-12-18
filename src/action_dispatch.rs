@@ -40,6 +40,9 @@ impl Drift {
             cx.notify();
             return;
         }
+        if self.run_server_command(id, window, cx) {
+            return;
+        }
         if self.run_portable_action(id, window, cx) {
             return;
         }

@@ -14,6 +14,7 @@ mod preview_content;
 mod preview_ui;
 mod prompt_ui;
 mod search_overlay_ui;
+mod server_ui;
 mod sidebar_ui;
 mod tab_render;
 mod title_bar;
@@ -382,6 +383,9 @@ impl Render for Drift {
         let goto_popup = self.goto_popup(window, cx);
         let layout_save_popup = self.layout_save_popup(window, cx);
         let clear_confirmation = self.clear_confirmation(cx);
+        let server_dialog = self.server_dialog_el(cx);
+        let server_remove = self.server_remove_el(cx);
+        let server_menu = self.server_menu_el(window, cx);
         let operation_result = self.operation_result_popup(window, cx);
         if self.chrome.window_handle == 0 {
             self.chrome.window_handle = windows_tab_drag::handle(window);
@@ -744,6 +748,14 @@ impl Render for Drift {
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 let key = e.keystroke.key.as_str();
                 if this.rename.inline.is_some() {
+                    return;
+                }
+                if let Some(used) =
+                    this.server_overlay_key(key, e.keystroke.modifiers.shift, window, cx)
+                {
+                    if used {
+                        cx.stop_propagation();
+                    }
                     return;
                 }
                 if this.drop_menu_key(key, cx) {
@@ -1778,6 +1790,9 @@ impl Render for Drift {
             .when_some(goto_popup, |element, popup| element.child(popup))
             .when_some(layout_save_popup, |element, popup| element.child(popup))
             .when_some(clear_confirmation, |element, popup| element.child(popup))
+            .when_some(server_dialog, |element, popup| element.child(popup))
+            .when_some(server_remove, |element, popup| element.child(popup))
+            .when_some(server_menu, |element, popup| element.child(popup))
             .when_some(operation_pill, |element, pill| element.child(pill))
             .when_some(operation_list, |element, list| element.child(list))
             .when_some(operation_result, |element, popup| element.child(popup))

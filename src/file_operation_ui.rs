@@ -723,6 +723,16 @@ impl Drift {
                 return;
             }
         }
+        let server_moves = match completion.history.as_ref() {
+            Some(file_operations::HistoryMutation::Record(entry)) => {
+                crate::path_remapping::server_path_moves(&entry.items, &entry.applied)
+            }
+            Some(file_operations::HistoryMutation::Apply(update)) => {
+                crate::path_remapping::server_path_moves(&update.entry.items, &update.entry.applied)
+            }
+            None => Vec::new(),
+        };
+        self.remap_server_locations(&server_moves);
         // The history issues the entry's ID, so the job row gets it after
         // the entry is recorded.
         let history_id = match completion.history.take() {

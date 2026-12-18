@@ -1444,3 +1444,65 @@ fn rename_updates_current_history_and_bookmark_paths(cx: &mut TestAppContext) {
     .unwrap();
     let _ = std::fs::remove_dir_all(parent);
 }
+
+/// Server object IDs are paths, so renaming a server folder must carry every
+/// remembered location below it to the new path, as a local rename does.
+#[gpui_kit::test]
+fn renaming_a_server_folder_updates_panels_tabs_history_and_bookmarks(cx: &mut TestAppContext) {
+    let _config = isolated_config("server-rename-path-state");
+    let (window, view) = tab_test_window(cx, Box::new(fs::RealBackend::new()));
+    let at = |path: &str| crate::webdav::item_at("dav:a1", "jane on cloud", path);
+    let rename = crate::portable_transfer::PortableChange::Renamed {
+        parent: at("/"),
+        from: "Photos".into(),
+        to: "Pics".into(),
+    };
+    cx.update_window(window, |_, _window, cx| {
+        view.update(cx, |this, cx| {
+            this.panel_navigate(PanelId::from(0), &at("/Photos/2024").key(), cx);
+            let panel = this.panels.get_mut(&PanelId::from(0)).unwrap();
+            panel.history.entries = vec![at("/").key(), at("/Photos/2024").key()];
+            panel.history.index = 1;
+            panel.tabs.push(at("/Photos/old").key(), &mut this.tab_ids);
+            panel.tabs.push(at("/Photos old").key(), &mut this.tab_ids);
+            panel.selection.replace(
+                vec![crate::model::Location::Portable(at("/Photos/2024/a.jpg"))],
+                None,
+            );
+            this.settings.bookmarks = vec![at("/Photos").key()];
+            this.settings.recents = vec![at("/Photos/2024").key(), r"C:\Photos".into()];
+
+            this.remap_server_locations(&[rename.server_path_move(true).unwrap()]);
+
+            let panel = &this.panels[&PanelId::from(0)];
+            assert_eq!(panel.current, at("/Pics/2024").key());
+            assert_eq!(
+                panel.history.entries,
+                [at("/").key(), at("/Pics/2024").key()]
+            );
+            let tabs: Vec<&String> = panel.tabs.iter().collect();
+            assert!(tabs.contains(&&at("/Pics/old").key()));
+            assert!(
+                tabs.contains(&&at("/Photos old").key()),
+                "a prefix-only sibling stays"
+            );
+            assert_eq!(
+                panel.selection.items(),
+                [crate::model::Location::Portable(at("/Pics/2024/a.jpg"))]
+            );
+            assert_eq!(this.settings.bookmarks, [at("/Pics").key()]);
+            assert_eq!(
+                this.settings.recents,
+                [at("/Pics/2024").key(), r"C:\Photos".to_string()]
+            );
+
+            // Undo moves everything back.
+            this.remap_server_locations(&[rename.server_path_move(false).unwrap()]);
+            assert_eq!(
+                this.panels[&PanelId::from(0)].current,
+                at("/Photos/2024").key()
+            );
+        });
+    })
+    .unwrap();
+}

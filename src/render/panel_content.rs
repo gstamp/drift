@@ -1050,9 +1050,9 @@ impl Drift {
                                     .text_color(text_main(self.palette))
                                     .cursor_pointer()
                                     .hover(|style| style.bg(bg_hover(self.palette)))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
-                                        this.portable_empty_state_action(id, cx);
+                                        this.portable_empty_state_action(id, window, cx);
                                     }))
                                     .child(label),
                             )

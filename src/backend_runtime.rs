@@ -90,9 +90,15 @@ impl Drift {
                         })
                         .cloned()
                         .collect();
+                    // A removed server account says so in its panel, and the
+                    // sign-out already reported itself, so only devices that
+                    // went away on their own get a status message.
                     let disconnected_current = self.panels.values().any(|panel| {
                         portable_devices::parse_location_key(&panel.current).is_some_and(
-                            |location| !connected.contains(location.device_id.as_str()),
+                            |location| {
+                                !connected.contains(location.device_id.as_str())
+                                    && !crate::webdav::is_server_device(&location.device_id)
+                            },
                         )
                     });
                     for key in stale_keys {
@@ -131,8 +137,9 @@ impl Drift {
                     changed = true;
                 }
                 portable_devices::PortableUpdate::Devices(Err(error)) => {
-                    self.chrome.status_message =
-                        Some(format!("Could not check portable devices: {error}"));
+                    self.chrome.status_message = Some(format!(
+                        "Could not check portable devices and servers: {error}"
+                    ));
                     changed = true;
                 }
                 portable_devices::PortableUpdate::Directory {

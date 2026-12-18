@@ -331,6 +331,7 @@ fn storage_sidebar_shows_portable_devices_and_opens_typed_roots(cx: &mut TestApp
         id: "test-pixel-device".into(),
         name: "Pixel 9a".into(),
         manufacturer: Some("Google".into()),
+        kind: crate::portable_devices::DeviceKind::Portable,
     };
     let root = device.root();
     let root_key = root.key();

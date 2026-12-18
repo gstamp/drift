@@ -224,6 +224,7 @@ pub fn discover_devices() -> Result<Vec<PortableDevice>, PortableError> {
             id: device_id,
             name,
             manufacturer,
+            kind: super::DeviceKind::Portable,
         });
     }
     Ok(devices)
@@ -924,7 +925,7 @@ impl PortableSession for WpdSession {
         )
     }
 
-    fn rename(&mut self, object_id: &str, name: &str) -> Result<(), PortableError> {
+    fn rename(&mut self, object_id: &str, name: &str) -> Result<String, PortableError> {
         let id = pwsz(object_id);
         let name_w = pwsz(name);
         // Android exposes the file name as ORIGINAL_FILE_NAME; other devices
@@ -944,7 +945,7 @@ impl PortableSession for WpdSession {
                     Ok(status) if status.is_err() => {
                         last = Some(wpd_error(status.into(), "Could not rename the item"))
                     }
-                    _ => return Ok(()),
+                    _ => return Ok(object_id.to_string()),
                 },
                 Err(error) => last = Some(wpd_error(error, "Could not rename the item")),
             }
@@ -952,7 +953,7 @@ impl PortableSession for WpdSession {
         Err(last.unwrap_or_else(|| PortableError::other("Could not rename the item")))
     }
 
-    fn move_object(&mut self, object_id: &str, destination: &str) -> Result<(), PortableError> {
+    fn move_object(&mut self, object_id: &str, destination: &str) -> Result<String, PortableError> {
         let collection = object_id_collection(&[object_id.to_string()])?;
         let destination = pwsz(destination);
         com(
@@ -962,7 +963,9 @@ impl PortableSession for WpdSession {
                     .Move(&collection, PCWSTR(destination.as_ptr()), ptr::null_mut())
             },
             "Could not move the item",
-        )
+        )?;
+        // WPD object IDs survive a move.
+        Ok(object_id.to_string())
     }
 }
 

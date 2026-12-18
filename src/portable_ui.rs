@@ -362,9 +362,10 @@ pub(crate) fn pc_to_device_work(
         }
         Outcome::Done(result) => result,
     };
+    let place = portable_devices::place_word(&destination.device_id);
     let verb = match mode {
-        fs::TransferMode::Copy => "Copied to the device",
-        fs::TransferMode::Move => "Moved to the device",
+        fs::TransferMode::Copy => format!("Copied to the {place}"),
+        fs::TransferMode::Move => format!("Moved to the {place}"),
     };
     let retry = Some(operation_recovery::TransferRetry {
         paths: result.report.retry_paths.clone(),
@@ -377,7 +378,11 @@ pub(crate) fn pc_to_device_work(
     // the PC. A move recycled the originals, so it is not undoable here.
     let history = (mode == fs::TransferMode::Copy).then(|| {
         (
-            "Copy to device",
+            if place == "server" {
+                "Copy to server"
+            } else {
+                "Copy to device"
+            },
             result
                 .created
                 .iter()
@@ -399,7 +404,7 @@ pub(crate) fn pc_to_device_work(
         .filter_map(|path| path.parent().map(Path::to_path_buf))
         .collect();
     local.dedup();
-    completion(backend.as_ref(), result, verb, retry, history, local)
+    completion(backend.as_ref(), result, &verb, retry, history, local)
 }
 
 fn move_within_work(
@@ -489,7 +494,11 @@ impl Drift {
     fn portable_storage_writable(&self, location: &PortableItemRef) -> Result<(), PortableError> {
         if location.ancestors.is_empty() {
             return Err(PortableError::other(
-                "Open one of the device's storage locations first",
+                if crate::webdav::is_server_device(&location.device_id) {
+                    "Open the server's Files folder first"
+                } else {
+                    "Open one of the device's storage locations first"
+                },
             ));
         }
         match self.locations.portable_device_worker.storage_info(location) {
@@ -623,8 +632,13 @@ impl Drift {
                     }
                     [] => self.chrome.status_message = Some("Select an item to rename".into()),
                     _ => {
-                        self.chrome.status_message =
-                            Some("Rename one item at a time on a device".into())
+                        self.chrome.status_message = Some(format!(
+                            "Rename one item at a time on a {}",
+                            here.as_ref()
+                                .map_or("device", |here| portable_devices::place_word(
+                                    &here.device_id
+                                ))
+                        ))
                     }
                 }
                 true
@@ -644,13 +658,28 @@ impl Drift {
                     text
                 };
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-                self.chrome.status_message = Some("Copied the device location".into());
+                self.chrome.status_message = Some(format!(
+                    "Copied the {} location",
+                    here.as_ref()
+                        .map_or("device", |here| portable_devices::place_word(
+                            &here.device_id
+                        ))
+                ));
                 true
             }
             _ if portable_location_allows_action(id) => false,
             _ => {
-                self.chrome.status_message =
-                    Some("That isn't available on a portable device".into());
+                self.chrome.status_message = Some(
+                    if here
+                        .as_ref()
+                        .is_some_and(|here| crate::webdav::is_server_device(&here.device_id))
+                    {
+                        "That isn't available on a server yet"
+                    } else {
+                        "That isn't available on a portable device"
+                    }
+                    .into(),
+                );
                 true
             }
         };
@@ -667,8 +696,7 @@ impl Drift {
         mode: fs::TransferMode,
     ) {
         if sources.is_empty() {
-            self.chrome.status_message =
-                Some("Select one or more items on the device first".into());
+            self.chrome.status_message = Some("Select one or more items first".into());
             return;
         }
         let device = sources[0].item.device_name.clone();
@@ -707,8 +735,10 @@ impl Drift {
             return;
         }
         if paths.iter().any(|path| archives::is_member(path)) {
-            self.chrome.status_message =
-                Some("Extract items from the archive before copying them to a device".into());
+            self.chrome.status_message = Some(format!(
+                "Extract items from the archive before copying them to a {}",
+                portable_devices::place_word(&destination.device_id)
+            ));
             return;
         }
         let title = match mode {
@@ -748,17 +778,20 @@ impl Drift {
             return;
         }
         if mode == fs::TransferMode::Copy {
-            self.chrome.status_message = Some(
-                "Copying within a device isn't supported. Copy to the PC, or move instead".into(),
-            );
+            self.chrome.status_message = Some(format!(
+                "Copying within a {} isn't supported. Copy to the PC, or move instead",
+                portable_devices::place_word(&destination.device_id)
+            ));
             return;
         }
         if items
             .iter()
             .any(|item| item.item.device_id != destination.device_id)
         {
-            self.chrome.status_message =
-                Some("Items can only move within one device. Copy them through a PC folder".into());
+            self.chrome.status_message = Some(format!(
+                "Items can only move within one {}. Copy them through a PC folder",
+                portable_devices::place_word(&destination.device_id)
+            ));
             return;
         }
         if let Err(message) = self.portable_storage_writable(&destination) {
@@ -814,8 +847,7 @@ impl Drift {
     fn confirm_portable_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let items = self.panel_selected_portable(self.active);
         let Some(first) = items.first() else {
-            self.chrome.status_message =
-                Some("Select one or more items on the device first".into());
+            self.chrome.status_message = Some("Select one or more items first".into());
             return;
         };
         if let Some(location) = first.item.parent() {
@@ -832,13 +864,11 @@ impl Drift {
         } else {
             "Delete Items".to_string()
         };
-        let detail = format!(
-            "Permanently delete {} from {device}?\n\nDevices have no Recycle Bin, so this can't be undone.",
-            if items.len() == 1 {
-                format!("\"{}\"", first.item.name)
-            } else {
-                format!("these {} items", items.len())
-            }
+        let detail = delete_detail(
+            &first.item.name,
+            items.len(),
+            &device,
+            crate::webdav::is_server_device(&first.item.device_id),
         );
         let owner = windows_tab_drag::handle(window);
         self.chrome.status_message = Some("Waiting for delete confirmation…".into());
@@ -893,7 +923,14 @@ impl Drift {
         self.rename.pending = true;
         self.begin_file_operation();
         self.rename.error = None;
-        self.chrome.status_message = Some("Updating the device…".into());
+        self.chrome.status_message = Some(match &prompt {
+            NamePrompt::PortableRename(item) | NamePrompt::PortableNewFolder(item)
+                if crate::webdav::is_server_device(&item.device_id) =>
+            {
+                format!("Updating {}…", item.device_name)
+            }
+            _ => "Updating the device…".into(),
+        });
         let backend = self.locations.devices.clone();
         cx.spawn_in(window, async move |this, cx| {
             let worker_prompt = prompt.clone();
@@ -950,6 +987,9 @@ impl Drift {
                             transfer::PortableChange::Renamed { .. } => "Rename",
                             _ => "Create folder",
                         };
+                        if let Some(server_move) = change.server_path_move(true) {
+                            this.remap_server_locations(&[server_move]);
+                        }
                         if let Some(entry) = file_history::FileHistoryEntry::new(
                             label,
                             vec![file_history::FileHistoryItem::Portable(Box::new(change))],
@@ -1059,8 +1099,7 @@ impl Drift {
     fn copy_portable_to_clipboard(&mut self, mode: fs::TransferMode, cx: &mut Context<Self>) {
         let items = self.panel_selected_portable(self.active);
         if items.is_empty() {
-            self.chrome.status_message =
-                Some("Select one or more items on the device first".into());
+            self.chrome.status_message = Some("Select one or more items first".into());
             return;
         }
         if mode == fs::TransferMode::Move {
@@ -1204,7 +1243,10 @@ impl Drift {
             drag_cue::DropEffect::Move => fs::TransferMode::Move,
             drag_cue::DropEffect::Copy | drag_cue::DropEffect::Choose => fs::TransferMode::Copy,
             drag_cue::DropEffect::Shortcut => {
-                self.chrome.status_message = Some("Shortcuts can't be created on a device".into());
+                self.chrome.status_message = Some(format!(
+                    "Shortcuts can't be created on a {}",
+                    portable_devices::place_word(&folder.device_id)
+                ));
                 return;
             }
         };
@@ -1241,7 +1283,10 @@ impl Drift {
             return false;
         }
         if effect == drag_cue::DropEffect::Shortcut {
-            self.chrome.status_message = Some("Shortcuts to device items aren't supported".into());
+            self.chrome.status_message = Some(format!(
+                "Shortcuts to {} items aren't supported",
+                portable_devices::place_word(&portable[0].item.device_id)
+            ));
             return true;
         }
         // Leaving a device always copies, like leaving another drive. Cut and
@@ -1268,9 +1313,18 @@ impl Drift {
             return None;
         }
         let device = &location.device_name;
+        let server = crate::webdav::is_server_device(&location.device_id);
         Some(match self.locations.portable_device_worker.location_state(&panel.current) {
+            LocationState::Loading if server => (
+                format!("Reading {} from {device}…", location.name),
+                None,
+            ),
             LocationState::Loading => (format!("Reading {}…", location.name), None),
             LocationState::Ready => ("This folder is empty.".to_string(), None),
+            LocationState::NoStorage if server => (
+                format!("{device} lists no folders to open."),
+                Some("Retry"),
+            ),
             LocationState::NoStorage => (
                 format!(
                     "{device} isn't sharing its files. Unlock it, then choose File transfer in its USB notification."
@@ -1278,6 +1332,11 @@ impl Drift {
                 Some("Retry"),
             ),
             LocationState::Failed(error) => (error, Some("Retry")),
+            LocationState::SignInRequired(error) => (error, Some("Sign in again")),
+            LocationState::Disconnected if server => (
+                format!("{device} was removed from Drift. Add it again, or go back to This PC."),
+                Some("This PC"),
+            ),
             LocationState::Disconnected => (
                 format!("{device} is disconnected. Reconnect it, or go back to This PC."),
                 Some("This PC"),
@@ -1285,12 +1344,26 @@ impl Drift {
         })
     }
 
-    pub(super) fn portable_empty_state_action(&mut self, id: PanelId, cx: &mut Context<Self>) {
+    pub(super) fn portable_empty_state_action(
+        &mut self,
+        id: PanelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(key) = self.panels.get(&id).map(|panel| panel.current.clone()) else {
             return;
         };
         match self.locations.portable_device_worker.location_state(&key) {
             LocationState::Disconnected => self.panel_navigate(id, "This PC", cx),
+            LocationState::SignInRequired(_) => {
+                let account = portable_devices::parse_location_key(&key).and_then(|location| {
+                    self.servers.manager.account_for_device(&location.device_id)
+                });
+                match account {
+                    Some(account) => self.open_add_server(Some(account), window, cx),
+                    None => self.open_add_server(None, window, cx),
+                }
+            }
             _ => {
                 self.locations.portable_device_worker.request_discovery();
                 self.locations.portable_device_worker.reload(&key);
@@ -1307,10 +1380,39 @@ fn portable_location_allows_action(id: &str) -> bool {
         || matches!(id, "file.undo" | "file.redo")
 }
 
+/// The body of the permanent-delete confirmation for device or server items.
+fn delete_detail(first_name: &str, count: usize, device: &str, on_server: bool) -> String {
+    let what = if count == 1 {
+        format!("\"{first_name}\"")
+    } else {
+        format!("these {count} items")
+    };
+    let consequence = if on_server {
+        "Drift can't undo this. If the server keeps deleted files, you can restore from there."
+    } else {
+        "Devices have no Recycle Bin, so this can't be undone."
+    };
+    format!("Permanently delete {what} from {device}?\n\n{consequence}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::{staged_copy_is_current, ClipboardGeneration, PortableClipboard};
     use crate::fs::TransferMode;
+
+    #[test]
+    fn delete_detail_names_the_item_before_the_consequence() {
+        assert_eq!(
+            super::delete_detail("photo.jpg", 1, "drift on zoe", true),
+            "Permanently delete \"photo.jpg\" from drift on zoe?\n\n\
+             Drift can't undo this. If the server keeps deleted files, you can restore from there."
+        );
+        assert_eq!(
+            super::delete_detail("a.txt", 3, "Pixel 9a", false),
+            "Permanently delete these 3 items from Pixel 9a?\n\n\
+             Devices have no Recycle Bin, so this can't be undone."
+        );
+    }
 
     fn generation(id: u64) -> ClipboardGeneration {
         ClipboardGeneration::from(id)

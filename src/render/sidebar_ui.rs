@@ -4,12 +4,13 @@ impl Drift {
     fn cloud_storage_sidebar_rows(
         &self,
         query: &str,
+        current_key: &str,
         current_path: Option<&Path>,
         collapsed: bool,
         row_padding: f32,
-        tooltips_enabled: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let tooltips_enabled = self.settings.tooltips_enabled;
         let matches = |value: &str| query.is_empty() || value.to_lowercase().contains(query);
         let mut rows = vec![div()
             .id("hdr-cloud-storage")
@@ -117,7 +118,14 @@ impl Drift {
                 .into_any_element(),
             );
         }
-        if visible_roots == 0 && !collapsed && matches("No cloud folders detected") {
+        let server_rows = self.server_sidebar_rows(query, current_key, collapsed, row_padding, cx);
+        let servers_shown = !server_rows.is_empty();
+        rows.extend(server_rows);
+        if visible_roots == 0
+            && !servers_shown
+            && !collapsed
+            && matches("No cloud folders detected")
+        {
             rows.push(
                 div()
                     .id("cloud-storage-empty")
@@ -126,6 +134,245 @@ impl Drift {
                     .text_xs()
                     .text_color(text_faint(self.palette))
                     .child("No cloud folders detected")
+                    .into_any_element(),
+            );
+        }
+        if matches("Add server…") || matches("nextcloud") || matches("webdav") {
+            rows.push(
+                div()
+                    .id("wrap-cloud-add-server")
+                    .test_support()
+                    .when(true, |element| {
+                        self.info_tip(
+                            element,
+                            vec![
+                                "Add server…".into(),
+                                "Connect to Nextcloud or another WebDAV server".into(),
+                            ],
+                            Vec::new(),
+                            true,
+                        )
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_add_server(None, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .id("cloud-add-server")
+                            .test_support()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .px_1()
+                            .py(px(row_padding))
+                            .mx_1()
+                            .when(!collapsed, |element| element.ml(px(SIDEBAR_CHILD_INDENT)))
+                            .when(collapsed, |element| element.justify_center())
+                            .rounded_md()
+                            .text_sm()
+                            .text_color(text_faint(self.palette))
+                            .hover(|style| {
+                                style
+                                    .bg(bg_hover(self.palette))
+                                    .text_color(text_main(self.palette))
+                            })
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .child(Icon::new(IconName::Plus).small()),
+                            )
+                            .when(!collapsed, |element| {
+                                element.child(div().flex_1().truncate().child("Add server…"))
+                            }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        rows
+    }
+
+    /// Server accounts in the Cloud Storage group. A row opens the
+    /// account's files, shows its quota once known, and has a menu for
+    /// signing in again or signing out.
+    fn server_sidebar_rows(
+        &self,
+        query: &str,
+        current_key: &str,
+        collapsed: bool,
+        row_padding: f32,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let matches = |value: &str| query.is_empty() || value.to_lowercase().contains(query);
+        let worker = &self.locations.portable_device_worker;
+        let current = portable_devices::parse_location_key(current_key);
+        let mut rows = Vec::new();
+        for device in worker
+            .devices()
+            .iter()
+            .filter(|device| device.kind != portable_devices::DeviceKind::Portable)
+        {
+            let account = self.servers.manager.account_for_device(&device.id);
+            let address = account
+                .as_ref()
+                .map(|account| account.server_url.clone())
+                .unwrap_or_default();
+            let kind_label = device.kind.label();
+            if !matches(&device.name) && !matches(&address) && !matches(kind_label) {
+                continue;
+            }
+            let files = crate::server_ui::server_files_location(device);
+            let key = files.key();
+            let active = current
+                .as_ref()
+                .is_some_and(|location| location.device_id == device.id);
+            let quota = worker
+                .storage_info(&files)
+                .and_then(|info| info.capacity.zip(info.free_bytes))
+                .filter(|(capacity, _)| *capacity > 0);
+            let used = quota
+                .map(|(capacity, free)| capacity.saturating_sub(free) as f32 / capacity as f32);
+            let mut details = vec![device.name.clone(), kind_label.to_string()];
+            if !address.is_empty() {
+                details.push(address.clone());
+            }
+            if let Some(account) = account.as_ref() {
+                details.push(format!("Signed in as {}", account.login_name));
+            }
+            if let Some((capacity, free)) = quota {
+                details.push(format!("Free Space: {}", fs::format_size(free).0));
+                details.push(format!("Quota: {}", fs::format_size(capacity).0));
+            }
+            let row_id = format!("server-{}", device.id.trim_start_matches("dav:"));
+            let click_key = key.clone();
+            let middle_key = key;
+            let menu_id = device.id.clone();
+            let icon = super::server_ui::server_icon(device.kind).small();
+            let mark: AnyElement = match used {
+                // The quota ring circles the server's mark.
+                Some(used) => div()
+                    .relative()
+                    .size(px(22.0))
+                    .flex_shrink_0()
+                    .child(usage_ring(used, 22.0, self.palette))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(super::server_ui::server_icon(device.kind).size(px(11.0))),
+                    )
+                    .into_any_element(),
+                None => div()
+                    .flex_shrink_0()
+                    .text_color(accent(self.palette))
+                    .child(icon)
+                    .into_any_element(),
+            };
+            let row = div()
+                .id(SharedString::from(row_id.clone()))
+                .test_support()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_1()
+                .py(px(row_padding))
+                .mx_1()
+                .when(!collapsed, |element| element.ml(px(SIDEBAR_CHILD_INDENT)))
+                .when(collapsed, |element| element.justify_center())
+                .rounded_md()
+                .when(active, |element| {
+                    element.bg(bg_sidebar_active(self.palette))
+                })
+                .text_sm()
+                .text_color(text_main(self.palette))
+                .child(mark)
+                .when(!collapsed, |element| {
+                    element.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .child(div().truncate().child(device.name.clone()))
+                            .when_some(quota.zip(used), |element, ((_, free), used)| {
+                                element.child(free_space_label(free, used, self.palette))
+                            }),
+                    )
+                });
+            let just_added = self.servers.added.as_deref() == Some(device.id.as_str());
+            let mut glow = accent(self.palette);
+            glow.a = 0.24;
+            let rest = if active {
+                bg_sidebar_active(self.palette)
+            } else {
+                motion::transparent()
+            };
+            let row = if just_added {
+                // A new account slides in and glows once, so the eye finds
+                // it, then settles on its usual background.
+                row.with_animation(
+                    SharedString::from(format!("{row_id}-added")),
+                    motion::entrance_animation_at(Duration::from_millis(900)),
+                    move |element, progress| {
+                        element
+                            .opacity((progress * 3.0).min(1.0))
+                            .when(!collapsed, |element| {
+                                element.ml(px(SIDEBAR_CHILD_INDENT + (1.0 - progress) * 14.0))
+                            })
+                            .bg(motion::lerp_color(glow, rest, progress))
+                    },
+                )
+                .into_any_element()
+            } else {
+                row.into_any_element()
+            };
+            rows.push(
+                div()
+                    .id(SharedString::from(format!("wrap-{row_id}")))
+                    .test_support()
+                    .when(true, |element| {
+                        self.info_tip(
+                            element,
+                            details,
+                            vec![
+                                (
+                                    "Open In New Tab".into(),
+                                    vec!["ctrl-MouseLeft".into(), "MouseMiddle".into()],
+                                ),
+                                ("Server Options".into(), vec!["MouseRight".into()]),
+                            ],
+                            true,
+                        )
+                    })
+                    .cursor_pointer()
+                    .on_mouse_up(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_location_tab(this.active, &middle_key, window, cx);
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.open_server_menu(menu_id.clone(), event.position, window, cx);
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        if event.modifiers().control {
+                            this.open_location_tab(this.active, &click_key, window, cx);
+                            return;
+                        }
+                        let active = this.active;
+                        this.panel_navigate(active, &click_key, cx);
+                    }))
+                    .child(row)
                     .into_any_element(),
             );
         }
@@ -580,13 +827,17 @@ impl Drift {
                 .iter()
                 .enumerate()
             {
+                // Server accounts are listed under Cloud Storage.
+                if device.kind != portable_devices::DeviceKind::Portable {
+                    continue;
+                }
                 if !smatch(&device.name) && !device.manufacturer.as_deref().is_some_and(smatch) {
                     continue;
                 }
                 let key = device.root().key();
                 let active = portable_devices::parse_location_key(&cur_key)
                     .is_some_and(|location| location.device_id == device.id);
-                let mut details = vec![device.name.clone(), "Portable device".to_string()];
+                let mut details = vec![device.name.clone(), device.kind.label().to_string()];
                 if let Some(manufacturer) = device.manufacturer.as_ref() {
                     details.push(format!("Manufacturer: {manufacturer}"));
                 }
@@ -778,10 +1029,10 @@ impl Drift {
             "Cloud Storage".to_string(),
             self.cloud_storage_sidebar_rows(
                 &sq,
+                &cur_key,
                 cur_path.as_deref(),
                 collapsed,
                 row_padding,
-                tooltips_enabled,
                 cx,
             ),
         ));

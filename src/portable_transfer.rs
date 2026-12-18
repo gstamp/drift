@@ -530,8 +530,10 @@ pub(crate) fn device_to_pc(
                 }
             }
             Err(error) => result.report.failures.push(format!(
-                "{} was copied but could not be removed from the device: {}",
-                source.item.name, error.message
+                "{} was copied but could not be removed from the {}: {}",
+                source.item.name,
+                crate::portable_devices::place_word(&source.item.device_id),
+                error.message
             )),
         }
     }
@@ -715,11 +717,12 @@ fn replace_device_file(
         let _ = session.delete(&new_id, false);
         return Err(error.into());
     }
-    session.rename(&new_id, name).map_err(|error| {
+    session.rename(&new_id, name).map(|_| ()).map_err(|error| {
         ItemError::Failed(PortableError::new(
             error.kind,
             format!(
-                "{name} was copied as {temporary} because the device could not rename it: {}",
+                "{name} was copied as {temporary} because the {} could not rename it: {}",
+                crate::portable_devices::place_word(&parent.device_id),
                 error.message
             ),
         ))
@@ -896,7 +899,8 @@ pub(crate) fn pc_to_device(
         let recycled = fs::delete_to_recycle_bin(&moved);
         if recycled.completed_paths.len() < moved.len() {
             result.report.failures.push(format!(
-                "Copied to the device, but {} PC item(s) could not be moved to the Recycle Bin",
+                "Copied to the {}, but {} PC item(s) could not be moved to the Recycle Bin",
+                crate::portable_devices::place_word(&destination.device_id),
                 moved.len() - recycled.completed_paths.len().min(moved.len())
             ));
         }
@@ -978,9 +982,12 @@ pub(crate) fn rename_item(
     new_name: &str,
 ) -> Result<PortableItemRef, PortableError> {
     let new_name = check_new_name(new_name)?;
-    let parent = item
-        .parent()
-        .ok_or_else(|| PortableError::other("The device itself cannot be renamed"))?;
+    let parent = item.parent().ok_or_else(|| {
+        PortableError::other(format!(
+            "The {} itself cannot be renamed",
+            crate::portable_devices::place_word(&item.device_id)
+        ))
+    })?;
     let mut session = backend.open(&item.device_id)?;
     let children = device_children(session.as_mut(), &parent)?;
     let same_item = |object_id: &str| object_id == item.object_id;
@@ -992,8 +999,8 @@ pub(crate) fn rename_item(
             )));
         }
     }
-    session.rename(&item.object_id, new_name)?;
-    Ok(parent.child(item.object_id.clone(), new_name))
+    let renamed = session.rename(&item.object_id, new_name)?;
+    Ok(parent.child(renamed, new_name))
 }
 
 /// Create a folder on the device.
@@ -1027,6 +1034,16 @@ pub(crate) fn create_folder(
 
 /// Move items to another folder on the same device. Devices that lack the
 /// move command refuse rather than copying everything through the PC.
+/// Whether `folder` is `item` or lies below it on the same device.
+fn is_same_or_inside(folder: &PortableItemRef, item: &PortableItemRef) -> bool {
+    folder.device_id == item.device_id
+        && (folder.object_id == item.object_id
+            || folder
+                .ancestors
+                .iter()
+                .any(|ancestor| ancestor.object_id == item.object_id))
+}
+
 pub(crate) fn move_within_device(
     backend: &dyn PortableBackend,
     items: &[PortableSource],
@@ -1035,6 +1052,16 @@ pub(crate) fn move_within_device(
     control: &Control<'_>,
 ) -> Outcome<TransferResult> {
     let mut result = TransferResult::default();
+    if let Some(source) = items
+        .iter()
+        .find(|source| is_same_or_inside(destination, &source.item))
+    {
+        result.report.operation_error = Some(format!(
+            "{} cannot be moved into itself or one of its own folders",
+            source.item.name
+        ));
+        return Outcome::Done(result);
+    }
     let mut session = match backend.open(&destination.device_id) {
         Ok(session) => session,
         Err(error) => {
@@ -1097,6 +1124,8 @@ pub(crate) fn move_within_device(
         let existing = find_child(&children, &source.item.name).cloned();
         let step = (|| -> Result<Option<String>, PortableError> {
             let mut rename_to = None;
+            // A rename can change the object ID (servers use paths).
+            let mut current_id = source.item.object_id.clone();
             if let Some((_, existing_id, existing_folder)) = existing {
                 match resolution
                     .get(&clash_key(source))
@@ -1116,16 +1145,15 @@ pub(crate) fn move_within_device(
                             keep_both_name(&source.item.name, source.is_folder, |candidate| {
                                 taken.contains(&candidate.to_lowercase())
                             });
-                        session.rename(&source.item.object_id, &free)?;
+                        current_id = session.rename(&current_id, &free)?;
                         rename_to = Some(free);
                     }
                 }
             }
-            if let Err(error) = session.move_object(&source.item.object_id, &destination.object_id)
-            {
+            if let Err(error) = session.move_object(&current_id, &destination.object_id) {
                 // Put the name back, so a failed move leaves nothing changed.
                 if rename_to.is_some() {
-                    let _ = session.rename(&source.item.object_id, &source.item.name);
+                    let _ = session.rename(&current_id, &source.item.name);
                 }
                 return Err(error);
             }
@@ -1195,6 +1223,41 @@ impl PortableChange {
             Self::Moved { from, to, .. } => vec![from.clone(), to.clone()],
         }
     }
+
+    /// The server path this change moved when it was applied (`applied`)
+    /// or undone. Server object IDs are paths, so every open location below
+    /// a renamed or moved server folder has to follow it. Phones keep their
+    /// object IDs and need nothing.
+    pub(crate) fn server_path_move(&self, applied: bool) -> Option<crate::webdav::ServerPathMove> {
+        let (device, old, new) = match self {
+            Self::Created { .. } => return None,
+            Self::Renamed { parent, from, to } => (
+                parent,
+                crate::webdav::path::join(&parent.object_id, from),
+                crate::webdav::path::join(&parent.object_id, to),
+            ),
+            Self::Moved {
+                from,
+                to,
+                name,
+                original,
+            } => (
+                from,
+                crate::webdav::path::join(&from.object_id, original),
+                crate::webdav::path::join(&to.object_id, name),
+            ),
+        };
+        if !crate::webdav::is_server_device(&device.device_id) {
+            return None;
+        }
+        let (from, to) = if applied { (old, new) } else { (new, old) };
+        Some(crate::webdav::ServerPathMove {
+            device_id: device.device_id.clone(),
+            device_name: device.device_name.clone(),
+            from,
+            to,
+        })
+    }
 }
 
 fn find_named(
@@ -1233,12 +1296,13 @@ pub(crate) fn apply_change(
         (PortableChange::Created { parent, name }, false) => find_named(session, parent, name)
             .and_then(|(item, folder)| delete_tree(session, &item, folder)),
         (PortableChange::Created { name, .. }, true) => Err(PortableError::other(format!(
-            "{name} was deleted from the device and cannot be created again"
+            "{name} was deleted from the {} and cannot be created again",
+            crate::portable_devices::place_word(device)
         ))),
         (PortableChange::Renamed { parent, from, to }, redo) => {
             let (current, wanted) = if redo { (from, to) } else { (to, from) };
             find_named(session, parent, current)
-                .and_then(|(item, _)| session.rename(&item.object_id, wanted))
+                .and_then(|(item, _)| session.rename(&item.object_id, wanted).map(|_| ()))
         }
         (
             PortableChange::Moved {
@@ -1256,13 +1320,16 @@ pub(crate) fn apply_change(
             };
             // Rename while the item is in a folder where the new name is free:
             // before moving on redo, after moving back on undo.
+            // Each step returns the item's ID afterwards, which changes on
+            // servers, where IDs are paths.
             find_named(session, source, current).and_then(|(item, _)| {
+                let mut id = item.object_id;
                 if redo && current != wanted {
-                    session.rename(&item.object_id, wanted)?;
+                    id = session.rename(&id, wanted)?;
                 }
-                session.move_object(&item.object_id, &target.object_id)?;
+                id = session.move_object(&id, &target.object_id)?;
                 if !redo && current != wanted {
-                    session.rename(&item.object_id, wanted)?;
+                    session.rename(&id, wanted)?;
                 }
                 Ok(())
             })
@@ -1991,5 +2058,39 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("cannot move"));
+    }
+
+    #[test]
+    fn a_folder_is_not_moved_into_itself_or_below_itself() {
+        let mock = MockBackend::phone();
+        let storage = mock.storage_root();
+        let outer = mock.folder(&storage, "Outer");
+        let inner = mock.folder(&outer, "Inner");
+        let sources = vec![PortableSource {
+            item: outer.clone(),
+            is_folder: true,
+            size: 0,
+            modified: None,
+        }];
+        let (cancelled, progress) = quiet();
+        let control = Control {
+            cancelled: &cancelled,
+            progress: &progress,
+        };
+        for destination in [&outer, &inner] {
+            let result = done(move_within_device(
+                &mock,
+                &sources,
+                destination,
+                None,
+                &control,
+            ));
+            assert_eq!(
+                result.report.operation_error.as_deref(),
+                Some("Outer cannot be moved into itself or one of its own folders")
+            );
+        }
+        assert_eq!(mock.names(&outer), ["Inner"]);
+        assert_eq!(mock.names(&storage), ["Outer"]);
     }
 }
