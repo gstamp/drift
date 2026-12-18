@@ -276,9 +276,11 @@ impl Drift {
         let mut git_refresh_needed = false;
         for update in self.backend.poll_directory_reads() {
             git_refresh_needed = true;
-            if self.backend.read_dir_error(&update.path).is_none() {
+            let failed = self.backend.read_dir_error(&update.path).is_some();
+            if !failed {
                 self.remember_network_share(&update.path);
             }
+            self.note_bookmark_read(&update.path, failed);
             let external_refresh_pending = self
                 .directory_watch
                 .pending_external_refresh

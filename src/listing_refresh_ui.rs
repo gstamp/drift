@@ -317,6 +317,8 @@ impl Drift {
         }
 
         self.backend.invalidate(impact);
+        // A deleted, moved or renamed folder may be a bookmark.
+        self.request_bookmark_check();
         self.directory_watch
             .retry_pending
             .retain(|path, _| !impact.invalidates_directory(path));

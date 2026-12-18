@@ -1147,6 +1147,8 @@ impl Drift {
     ) -> Option<AnyElement> {
         let error = self.backend.read_dir_error(path)?;
         let retry_path = path.to_path_buf();
+        let bookmarked = self.is_bookmarked(path);
+        let remove_path = path.to_path_buf();
         Some(
             div()
                 .flex()
@@ -1186,6 +1188,31 @@ impl Drift {
                         }))
                         .child("Retry"),
                 )
+                // A bookmarked folder that can't be read is most often one that
+                // was deleted; offer to drop the bookmark right here.
+                .when(bookmarked, |el| {
+                    el.child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "p{id}-remove-unreadable-bookmark"
+                            )))
+                            .test_support()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(border_c(self.palette))
+                            .text_color(text_main(self.palette))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(bg_hover(self.palette)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.remove_bookmark_path(&remove_path, cx);
+                                cx.notify();
+                            }))
+                            .child("Remove bookmark"),
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -4473,6 +4500,32 @@ impl Drift {
                             .child("Undo")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.undo_bookmark_removal();
+                                cx.notify();
+                            })),
+                    )
+                },
+            )
+            .when(
+                id == self.active
+                    && !dragging
+                    && !scanning
+                    && !incomplete
+                    && self.live_missing_bookmark_prompt().is_some(),
+                |element| {
+                    element.child(
+                        div()
+                            .id("status-remove-missing-bookmark")
+                            .test_support()
+                            .flex_shrink_0()
+                            .px_2()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(accent(self.palette))
+                            .cursor_pointer()
+                            .hover(|s| s.underline())
+                            .child("Remove bookmark")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.remove_prompted_bookmark(cx);
                                 cx.notify();
                             })),
                     )

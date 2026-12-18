@@ -1019,3 +1019,150 @@ fn drag_state_is_cleared_when_a_bookmark_drag_ends_anywhere(cx: &mut TestAppCont
     })
     .unwrap();
 }
+
+/// Bookmarks for `dir\sub` (a real folder) and `dir\gone` (none), then a check
+/// run to completion.
+fn bookmark_kept_and_gone(
+    cx: &mut TestAppContext,
+    window: gpui_kit::AnyWindowHandle,
+    view: &Entity<Drift>,
+    dir: &std::path::Path,
+) -> (String, String) {
+    let kept = dir.join("sub").to_string_lossy().into_owned();
+    let gone = dir.join("gone").to_string_lossy().into_owned();
+    cx.update_window(window, |_, _, cx| {
+        view.update(cx, |this, cx| {
+            this.panel_navigate_path(PanelId::from(0), dir, cx);
+            this.settings.bookmarks = vec![kept.clone(), gone.clone()];
+            this.request_bookmark_check();
+            this.start_due_bookmark_check(cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    (kept, gone)
+}
+
+#[gpui_kit::test]
+fn a_check_marks_bookmarks_whose_folders_are_gone(cx: &mut TestAppContext) {
+    let _config = isolated_config("bookmark-missing-check");
+    let dir = fixture_dir("bookmark-missing-check");
+    let rows = fs::RealBackend::new().read_dir(&dir, crate::fs::ListingOptions::default());
+    let (window, view) = tab_test_window(cx, Box::new(fs::MockBackend::seeded(&dir, rows)));
+    let (kept, gone) = bookmark_kept_and_gone(cx, window, &view, &dir);
+    cx.update_window(window, |_, window, cx| {
+        let this = view.read(cx);
+        assert!(!this.is_bookmark_missing(&kept));
+        assert!(this.is_bookmark_missing(&gone));
+        assert!(!this.chrome.bookmark_check_running);
+        // The missing bookmark is kept, not dropped behind the user's back.
+        assert_eq!(this.settings.bookmarks, [kept.clone(), gone.clone()]);
+        window.render_frame(cx);
+        window.find("bm-1");
+    })
+    .unwrap();
+
+    // The folder coming back clears the mark at the next check.
+    std::fs::create_dir_all(&gone).unwrap();
+    cx.update_window(window, |_, _, cx| {
+        view.update(cx, |this, cx| {
+            this.request_bookmark_check();
+            this.start_due_bookmark_check(cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        assert!(!view.read(cx).is_bookmark_missing(&gone));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn opening_a_missing_bookmark_offers_removal_instead_of_navigating(cx: &mut TestAppContext) {
+    let _config = isolated_config("bookmark-missing-open");
+    let dir = fixture_dir("bookmark-missing-open");
+    let rows = fs::RealBackend::new().read_dir(&dir, crate::fs::ListingOptions::default());
+    let (window, view) = tab_test_window(cx, Box::new(fs::MockBackend::seeded(&dir, rows)));
+    let (kept, _gone) = bookmark_kept_and_gone(cx, window, &view, &dir);
+    let before = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("bm-1", cx);
+            view.read(cx).panels[&PanelId::from(0)].current.clone()
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        assert_eq!(
+            view.read(cx).panels[&PanelId::from(0)].current,
+            before,
+            "a missing folder must not be opened"
+        );
+        assert_eq!(
+            view.read(cx).chrome.status_message.as_deref(),
+            Some("\"gone\" no longer exists")
+        );
+        window.render_frame(cx);
+        window.click("status-remove-missing-bookmark", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).settings.bookmarks,
+            std::slice::from_ref(&kept)
+        );
+        // Removal goes through the usual path, so Undo is on offer.
+        assert!(window.try_find("status-undo").is_some());
+        assert!(window.try_find("status-remove-missing-bookmark").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_missing_bookmark_whose_folder_returns_opens_normally(cx: &mut TestAppContext) {
+    let _config = isolated_config("bookmark-missing-returns");
+    let dir = fixture_dir("bookmark-missing-returns");
+    let rows = fs::RealBackend::new().read_dir(&dir, crate::fs::ListingOptions::default());
+    let (window, view) = tab_test_window(cx, Box::new(fs::MockBackend::seeded(&dir, rows)));
+    let (_, gone) = bookmark_kept_and_gone(cx, window, &view, &dir);
+    std::fs::create_dir_all(&gone).unwrap();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("bm-1", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        let this = view.read(cx);
+        assert!(!this.is_bookmark_missing(&gone));
+        assert_eq!(
+            this.panels[&PanelId::from(0)].current_path.as_deref(),
+            Some(std::path::Path::new(&gone))
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn folder_reads_of_bookmarks_update_the_missing_marks(cx: &mut TestAppContext) {
+    let _config = isolated_config("bookmark-missing-reads");
+    let dir = fixture_dir("bookmark-missing-reads");
+    let rows = fs::RealBackend::new().read_dir(&dir, crate::fs::ListingOptions::default());
+    let (window, view) = tab_test_window(cx, Box::new(fs::MockBackend::seeded(&dir, rows)));
+    let (kept, gone) = bookmark_kept_and_gone(cx, window, &view, &dir);
+    cx.update_window(window, |_, _, cx| {
+        view.update(cx, |this, _| {
+            // A failed read of a bookmark asks for a check.
+            this.note_bookmark_read(std::path::Path::new(&kept), true);
+            assert!(this.chrome.bookmark_check_due);
+            // A good read of one marked missing clears the mark at once, in
+            // any letter case.
+            this.note_bookmark_read(std::path::Path::new(&gone.to_uppercase()), false);
+            assert!(!this.is_bookmark_missing(&gone));
+            // Reads of folders that aren't bookmarks change nothing.
+            this.chrome.bookmark_check_due = false;
+            this.note_bookmark_read(&dir.join("elsewhere"), true);
+            assert!(!this.chrome.bookmark_check_due);
+        });
+    })
+    .unwrap();
+}

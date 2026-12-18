@@ -598,7 +598,8 @@ impl Drift {
                 }
                 let renaming = self.sidebar_state.bookmark_rename.as_deref() == Some(path.as_str());
                 let active = cur_path.as_ref() == Some(&path_buf);
-                let click_path = path_buf.clone();
+                let missing = self.is_bookmark_missing(path);
+                let click_path = path.clone();
                 let menu_path = path.clone();
                 let drag_label = label.clone();
                 let el = if renaming && !collapsed {
@@ -673,29 +674,31 @@ impl Drift {
                                 ))
                         })
                         .group(group.clone())
-                        .when(!renaming, |el| self.location_tip(el, path))
+                        // A bookmark whose folder is gone stays, faded, until
+                        // it is removed: the drive may only be offline.
+                        .when(missing && !renaming, |el| el.opacity(0.5))
+                        .when(!renaming && !missing, |el| self.location_tip(el, path))
+                        .when(!renaming && missing, |el| {
+                            self.info_tip(
+                                el,
+                                vec![path.clone(), "This folder no longer exists.".into()],
+                                vec![("Show Bookmark Options".into(), vec!["MouseRight".into()])],
+                                true,
+                            )
+                        })
                         .when(!renaming, |el| {
                             el.cursor_pointer()
                                 .on_mouse_up(MouseButton::Middle, {
                                     let key = path.clone();
                                     cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
-                                        this.open_location_tab(this.active, &key, window, cx);
+                                        this.open_bookmark(&key, true, window, cx);
                                     })
                                 })
                                 .on_click(cx.listener(
                                     move |this, event: &ClickEvent, window, cx| {
-                                        if event.modifiers().control {
-                                            this.open_location_tab(
-                                                this.active,
-                                                &click_path.to_string_lossy(),
-                                                window,
-                                                cx,
-                                            );
-                                            return;
-                                        }
-                                        let active = this.active;
-                                        this.panel_navigate_path(active, &click_path, cx);
+                                        let new_tab = event.modifiers().control;
+                                        this.open_bookmark(&click_path, new_tab, window, cx);
                                     },
                                 ))
                                 .on_mouse_up(
@@ -1537,17 +1540,8 @@ impl Drift {
                                     .position(|item| *item == stored)
                                 {
                                     match action {
-                                        "open" => {
-                                            let active = this.active;
-                                            this.panel_navigate_path(
-                                                active,
-                                                &PathBuf::from(&stored),
-                                                cx,
-                                            );
-                                        }
-                                        "open-tab" => {
-                                            this.open_location_tab(this.active, &stored, window, cx)
-                                        }
+                                        "open" => this.open_bookmark(&stored, false, window, cx),
+                                        "open-tab" => this.open_bookmark(&stored, true, window, cx),
                                         "rename" => {
                                             // The row's input takes focus; don't hand it back.
                                             this.start_bookmark_rename(&stored, window, cx);

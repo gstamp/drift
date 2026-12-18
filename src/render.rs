@@ -293,6 +293,7 @@ impl Render for Drift {
                     .await;
                 let updated = this.update(cx, |this, cx| {
                     let backend_changed = this.poll_backend();
+                    this.start_due_bookmark_check(cx);
                     let launch_received = this.process_launch_requests(cx);
                     this.poll_system_theme(cx);
                     if backend_changed || launch_received {

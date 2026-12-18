@@ -1,6 +1,6 @@
 use super::*;
 use crate::state::bookmark_motion::BookmarkMotion;
-use crate::state::chrome::BookmarkUndo;
+use crate::state::chrome::{BookmarkUndo, MissingBookmarkPrompt};
 
 impl Drift {
     pub(super) fn remember_network_share(&mut self, path: &Path) {
@@ -149,6 +149,19 @@ impl Drift {
             self.chrome.status_message = Some(format!("Bookmarked \"{label}\""));
             self.record_bookmark_motion(path, true);
             self.save_settings();
+        }
+    }
+
+    /// Removes the bookmark for `path`, if there is one, offering Undo.
+    pub(crate) fn remove_bookmark_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let key = path.to_string_lossy();
+        if let Some(index) = self
+            .settings
+            .bookmarks
+            .iter()
+            .position(|item| same_bookmark_path(item, &key))
+        {
+            self.remove_bookmark_at(index, cx);
         }
     }
 
@@ -495,6 +508,152 @@ impl Drift {
         self.chrome.bookmark_motion = None;
         false
     }
+
+    /// Whether the folder of a stored bookmark was missing at the last check.
+    pub(crate) fn is_bookmark_missing(&self, stored: &str) -> bool {
+        self.chrome.missing_bookmarks.contains(stored)
+    }
+
+    /// Asks for the bookmarks to be checked again. The next backend poll runs
+    /// the check, so callers without a `Context` can ask too.
+    pub(crate) fn request_bookmark_check(&mut self) {
+        if !self.settings.bookmarks.is_empty() || !self.chrome.missing_bookmarks.is_empty() {
+            self.chrome.bookmark_check_due = true;
+        }
+    }
+
+    /// Starts a requested check off the UI thread. A folder on an offline share
+    /// can take seconds to answer, so the check never blocks, and only one runs
+    /// at a time; a request made meanwhile runs once it finishes.
+    pub(crate) fn start_due_bookmark_check(&mut self, cx: &mut Context<Self>) {
+        if !self.chrome.bookmark_check_due || self.chrome.bookmark_check_running {
+            return;
+        }
+        self.chrome.bookmark_check_due = false;
+        self.chrome.bookmark_check_running = true;
+        let paths = self.settings.bookmarks.clone();
+        let check = cx
+            .background_executor()
+            .spawn(async move { missing_folders(&paths) });
+        cx.spawn(async move |this, cx| {
+            let missing = check.await;
+            let _ = this.update(cx, |this, cx| {
+                this.chrome.bookmark_check_running = false;
+                if this.chrome.missing_bookmarks != missing {
+                    this.chrome.missing_bookmarks = missing;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A folder read for `path` finished. A failed read of a bookmarked folder
+    /// asks for a check, so the sidebar shows it missing; a good read of one
+    /// marked missing shows that it is back.
+    pub(crate) fn note_bookmark_read(&mut self, path: &Path, failed: bool) {
+        if self.settings.bookmarks.is_empty() || !self.is_bookmarked(path) {
+            return;
+        }
+        if failed {
+            self.request_bookmark_check();
+            return;
+        }
+        let key = path.to_string_lossy();
+        self.chrome
+            .missing_bookmarks
+            .retain(|stored| !same_bookmark_path(stored, &key));
+    }
+
+    /// Opens a bookmark from the sidebar. A bookmark known to be missing is
+    /// checked again first, off the UI thread: if the folder is back it opens,
+    /// otherwise the status line says so and offers to remove it, rather than
+    /// opening a listing that can only fail.
+    pub(crate) fn open_bookmark(
+        &mut self,
+        stored: &str,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_bookmark_missing(stored) {
+            self.open_bookmark_now(stored, new_tab, window, cx);
+            return;
+        }
+        let stored = stored.to_string();
+        let probe = PathBuf::from(&stored);
+        let check = cx
+            .background_executor()
+            .spawn(async move { probe.is_dir() });
+        cx.spawn_in(window, async move |this, cx| {
+            let exists = check.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if exists {
+                    this.chrome.missing_bookmarks.remove(&stored);
+                    this.open_bookmark_now(&stored, new_tab, window, cx);
+                } else {
+                    this.prompt_missing_bookmark(&stored);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_bookmark_now(
+        &mut self,
+        stored: &str,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if new_tab {
+            self.open_location_tab(self.active, stored, window, cx);
+        } else {
+            let active = self.active;
+            self.panel_navigate_path(active, &PathBuf::from(stored), cx);
+        }
+    }
+
+    /// Says a bookmark's folder no longer exists, with Remove on offer.
+    fn prompt_missing_bookmark(&mut self, stored: &str) {
+        let label = self
+            .bookmark_custom_label(stored)
+            .map_or_else(|| bookmark_label(Path::new(stored)), str::to_owned);
+        let message = format!("\"{label}\" no longer exists");
+        self.chrome.status_message = Some(message.clone());
+        self.chrome.missing_bookmark_prompt = Some(MissingBookmarkPrompt {
+            path: stored.to_string(),
+            message,
+        });
+    }
+
+    /// The missing bookmark on offer for removal, only while the status line
+    /// still shows its message.
+    pub(crate) fn live_missing_bookmark_prompt(&self) -> Option<&MissingBookmarkPrompt> {
+        self.chrome
+            .missing_bookmark_prompt
+            .as_ref()
+            .filter(|prompt| self.chrome.status_message.as_deref() == Some(prompt.message.as_str()))
+    }
+
+    /// Removes the bookmark the status line offered, with the usual Undo.
+    pub(crate) fn remove_prompted_bookmark(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = self.chrome.missing_bookmark_prompt.take() else {
+            return;
+        };
+        self.remove_bookmark_path(Path::new(&prompt.path), cx);
+    }
+}
+
+/// The stored bookmark paths that are not folders on disk now. Run off the UI
+/// thread: each check can wait on a slow or offline drive.
+fn missing_folders(paths: &[String]) -> std::collections::HashSet<String> {
+    paths
+        .iter()
+        .filter(|path| !Path::new(path).is_dir())
+        .cloned()
+        .collect()
 }
 
 /// Whether a folder can be bookmarked at all: archives and the folders inside

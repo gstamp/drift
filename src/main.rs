@@ -1548,6 +1548,14 @@ impl Drift {
                 }
             },
         );
+        // Coming back to Drift checks the bookmarks again: a folder may have
+        // been deleted or renamed in another app meanwhile.
+        let s_bm_activation =
+            cx.observe_window_activation(window, |this: &mut Drift, window, _| {
+                if window.is_window_active() {
+                    this.request_bookmark_check();
+                }
+            });
         let s14 = watch_input(window, cx, &tab_switcher_filter, |this, v| {
             this.pickers.tab_switcher.set_text(v);
             this.pickers.tab_switcher_sel = 0;
@@ -1960,6 +1968,7 @@ impl Drift {
                 s13,
                 s14,
                 s_bm_rename,
+                s_bm_activation,
             ],
         };
         let ids: Vec<PanelId> = app.panels.keys().copied().collect();

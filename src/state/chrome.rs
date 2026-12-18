@@ -24,6 +24,22 @@ pub(crate) struct Chrome {
     pub(crate) bookmark_toggles: u64,
     /// The last bookmark removal, while Undo is on offer.
     pub(crate) bookmark_undo: Option<BookmarkUndo>,
+    /// Stored bookmark paths whose folders were not found at the last check.
+    pub(crate) missing_bookmarks: std::collections::HashSet<String>,
+    /// Set when the bookmarks should be checked again; the backend poll starts
+    /// the check off the UI thread.
+    pub(crate) bookmark_check_due: bool,
+    /// True while a check runs, so checks never overlap.
+    pub(crate) bookmark_check_running: bool,
+    /// The missing bookmark the status line offers to remove.
+    pub(crate) missing_bookmark_prompt: Option<MissingBookmarkPrompt>,
+}
+
+/// A bookmark whose folder is gone, offered for removal in the status line
+/// while that line still shows `message`.
+pub(crate) struct MissingBookmarkPrompt {
+    pub(crate) path: String,
+    pub(crate) message: String,
 }
 
 /// A removed bookmark that can be put back. It lasts until the status message
@@ -63,6 +79,10 @@ impl Chrome {
             bookmark_motion: None,
             bookmark_toggles: 0,
             bookmark_undo: None,
+            missing_bookmarks: std::collections::HashSet::new(),
+            bookmark_check_due: true,
+            bookmark_check_running: false,
+            missing_bookmark_prompt: None,
         }
     }
 }
