@@ -1,4 +1,5 @@
 mod backends;
+mod bookmarks;
 mod drag_drop;
 mod goto_search;
 mod layout;

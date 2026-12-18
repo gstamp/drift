@@ -185,6 +185,7 @@ command_catalog! {
     FileProperties => "file.properties",
     FileReveal => "file.reveal",
     FilePin => "file.pin",
+    BookmarkToggle => "bookmark.toggle",
     InspectorToggle => "inspector.toggle",
     GitStatusRefresh => "git.status.refresh",
     OptionsOpen => "options.open",
@@ -292,6 +293,7 @@ pub(crate) fn default_keymap() -> std::collections::HashMap<Command, String> {
         (Command::FilePermanentDelete, "shift-delete"),
         (Command::FileNewFolder, "ctrl-shift-n"),
         (Command::FileNewFile, "ctrl-alt-n"),
+        (Command::BookmarkToggle, "ctrl-d"),
         (Command::FullscreenToggle, "f11"),
     ];
     let mut defaults: std::collections::HashMap<Command, String> = defaults
@@ -596,7 +598,8 @@ pub(crate) fn palette_actions() -> Vec<(Command, &'static str)> {
         (Command::FileTerminal, "Open in Terminal"),
         (Command::FileProperties, "Properties"),
         (Command::FileReveal, "Show in File Explorer"),
-        (Command::FilePin, "Pin current folder to Quick Access"),
+        (Command::FilePin, "Toggle bookmark for selected folder"),
+        (Command::BookmarkToggle, "Bookmark current folder"),
         (Command::InspectorToggle, "Toggle preview"),
         (Command::Refresh, "Refresh folder"),
         (Command::GitStatusRefresh, "Git Status"),
@@ -667,6 +670,10 @@ pub(crate) fn palette_description(id: &str, label: &str) -> String {
         "inspector.image-minimap" => "Show a compact full-image preview".into(),
         "quick.open" => "Open favorited commands in a compact popup".into(),
         "fullscreen.toggle" => "Toggle fullscreen window mode (F11)".into(),
+        "file.pin" => {
+            "Bookmark the selected folder, or the current folder when none is selected".into()
+        }
+        "bookmark.toggle" => "Add or remove a bookmark for the folder this panel shows".into(),
         "state.clear-bookmarks" => "Remove saved folder bookmarks".into(),
         "state.clear-recents" => "Remove recent folder and item history".into(),
         "state.clear-folder-views" => "Remove saved per-folder view settings".into(),

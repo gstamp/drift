@@ -375,9 +375,17 @@ impl Drift {
         presence: motion::PopupMotion,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let bookmarked = self
+            .panel_directory(id)
+            .is_some_and(|path| self.is_bookmarked(&path));
+        let bookmark_label = if bookmarked {
+            "Remove bookmark"
+        } else {
+            "Bookmark this folder"
+        };
         let mut menu_items: Vec<(String, String, Option<u64>, bool)> = [
             ("m-open", "Open"),
-            ("m-pin", "Pin to Quick access"),
+            ("m-pin", bookmark_label),
             ("m-term", "Open in Terminal"),
             ("m-copy", "Copy as path"),
             ("m-cut", "Cut"),
@@ -449,7 +457,7 @@ impl Drift {
                                 }
                                 let action = match mid.as_str() {
                                     "m-open" => "file.open",
-                                    "m-pin" => "file.pin",
+                                    "m-pin" => "bookmark.toggle",
                                     "m-term" => "file.terminal",
                                     "m-copy" => "file.copy-path",
                                     "m-cut" => "file.cut",
@@ -746,7 +754,7 @@ impl Drift {
                                     )
                                     .child({
                                         let bookmarked = self.panels.get(&id).and_then(|p| p.current_path.as_ref())
-                                            .is_some_and(|path| self.settings.bookmarks.contains(&path.to_string_lossy().into_owned()));
+                                            .is_some_and(|path| self.is_bookmarked(path));
                                         address_button(SharedString::from(format!("p{id}-bookmark")), self.palette)
                                             .when(true, |el| {
                                                 self.info_tip(el, vec![if bookmarked { "This path is bookmarked." } else { "This path is not bookmarked." }.into()],

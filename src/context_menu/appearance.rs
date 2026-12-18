@@ -18,7 +18,7 @@ pub(super) fn context_menu_appearance(
             "file.open" => (IconName::ExternalLink, normal),
             "file.new-folder" => (IconName::FolderPlus, rgb(0xd3a13b)),
             "file.new-file" => (IconName::FilePlus, normal),
-            "file.pin" => (IconName::Pin, rgb(0x4b83d1)),
+            "file.pin" | "bookmark.toggle" => (IconName::Bookmark, rgb(0xd3a13b)),
             "file.terminal" => (IconName::SquareTerminal, rgb(0x32855e)),
             "file.cut" => (IconName::Scissors, normal),
             "file.copy" => (IconName::Copy, normal),

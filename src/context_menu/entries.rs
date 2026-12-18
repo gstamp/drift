@@ -57,7 +57,9 @@ impl Drift {
         {
             let mut entries = vec![self.context_menu_builtin("file.open", "Open")];
             if menu.single_selected_folder {
-                entries.push(self.context_menu_builtin("file.pin", "Pin to Quick Access"));
+                entries.push(
+                    self.context_menu_builtin("file.pin", self.selected_folder_bookmark_label()),
+                );
             }
             entries.extend([
                 self.context_menu_builtin("file.copy-path", "Copy as path"),
@@ -78,6 +80,14 @@ impl Drift {
             entries.push(self.context_menu_builtin("refresh", "Refresh folder"));
             if !in_archive {
                 entries.push(self.context_menu_builtin("file.paste", "Paste"));
+            }
+            if let Some(path) = self.bookmark_target(self.active) {
+                let label = if self.is_bookmarked(&path) {
+                    "Remove bookmark"
+                } else {
+                    "Bookmark this folder"
+                };
+                entries.push(self.context_menu_builtin("bookmark.toggle", label));
             }
             entries.push(self.context_menu_builtin("file.terminal", "Open in Terminal"));
             entries
@@ -174,7 +184,7 @@ impl Drift {
                 .collect();
             let mut extras: Vec<(&str, String)> = Vec::new();
             if menu.single_selected_folder {
-                extras.push(("file.pin", "Pin to Quick Access".into()));
+                extras.push(("file.pin", self.selected_folder_bookmark_label().into()));
             }
             let selected_archives: Vec<PathBuf> = self
                 .panel_selected_rows(self.active)
@@ -255,6 +265,19 @@ impl Drift {
             }
         }
         arrange_file_menu(entries, background)
+    }
+
+    /// The label for the single selected folder: bookmarking it or removing its bookmark.
+    fn selected_folder_bookmark_label(&self) -> &'static str {
+        let bookmarked = self
+            .panel_selected_rows(self.active)
+            .first()
+            .is_some_and(|(path, is_dir)| *is_dir && self.is_bookmarked(path));
+        if bookmarked {
+            "Remove from Bookmarks"
+        } else {
+            "Add to Bookmarks"
+        }
     }
 
     fn context_menu_builtin(&self, action: &str, label: &str) -> ContextMenuEntry {
@@ -354,7 +377,6 @@ fn standard_shell_action(label: &str) -> Option<&'static str> {
         "delete" => Some("file.delete"),
         "rename" => Some("rename.open"),
         "properties" => Some("file.properties"),
-        "pin to quick access" => Some("file.pin"),
         // Windows 11's own entry; Drift's compressor is faster and shows progress.
         "compress to zip file" => Some("file.compress"),
         _ => None,

@@ -452,7 +452,7 @@ pub struct Settings {
     /// Extra user schemes by name.
     #[serde(default)]
     pub schemes: HashMap<String, Palette>,
-    /// Explicitly pinned folders shown in the Quick Access sidebar.
+    /// Bookmarked folders shown in the Bookmarks group of the sidebar.
     #[serde(default)]
     pub bookmarks: Vec<String>,
     /// Most recently visited real folders, newest first.

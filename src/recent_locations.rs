@@ -114,15 +114,69 @@ impl Drift {
                 .any(|item| Path::new(item) == path))
     }
 
+    /// The folder a panel shows, when it can be bookmarked. This PC, portable
+    /// devices, the Recycle Bin and folders inside archives have no such folder.
+    pub(super) fn bookmark_target(&self, id: PanelId) -> Option<PathBuf> {
+        self.panel_directory(id)
+            .filter(|path| !crate::archives::is_location(path))
+    }
+
+    /// Whether `path` is one of the saved bookmarks, compared as Windows paths.
+    pub(crate) fn is_bookmarked(&self, path: &Path) -> bool {
+        let path = path.to_string_lossy();
+        self.settings
+            .bookmarks
+            .iter()
+            .any(|item| same_bookmark_path(item, &path))
+    }
+
     pub(super) fn toggle_bookmark(&mut self, path: &Path) {
-        let key = path.to_string_lossy().into_owned();
-        if let Some(idx) = self.settings.bookmarks.iter().position(|item| item == &key) {
+        let key = path.to_string_lossy();
+        let label = bookmark_label(path);
+        if let Some(idx) = self
+            .settings
+            .bookmarks
+            .iter()
+            .position(|item| same_bookmark_path(item, &key))
+        {
             self.settings.bookmarks.remove(idx);
-            self.chrome.status_message = Some("Bookmark removed".to_string());
+            self.chrome.status_message = Some(format!("Removed bookmark \"{label}\""));
         } else {
-            self.settings.bookmarks.push(key);
-            self.chrome.status_message = Some("Folder added to Quick Access".to_string());
+            self.settings.bookmarks.push(key.into_owned());
+            self.chrome.status_message = Some(format!("Bookmarked \"{label}\""));
         }
         self.save_settings();
     }
+}
+
+/// The part of a stored bookmark path that is compared: a trailing backslash is
+/// ignored, except that a drive root keeps its `\` so `C:\` stays distinct from `C:`.
+fn bookmark_compare_form(path: &str) -> &str {
+    let trimmed = path.trim_end_matches('\\');
+    if trimmed.is_empty() {
+        return path;
+    }
+    if trimmed.ends_with(':') {
+        return path.get(..trimmed.len() + 1).unwrap_or(path);
+    }
+    trimmed
+}
+
+/// Windows paths are case-insensitive. Compared without allocating, since the
+/// address bar asks this every frame.
+pub(crate) fn same_bookmark_path(stored: &str, path: &str) -> bool {
+    bookmark_compare_form(stored)
+        .chars()
+        .flat_map(char::to_lowercase)
+        .eq(bookmark_compare_form(path)
+            .chars()
+            .flat_map(char::to_lowercase))
+}
+
+/// The folder's own name for status messages, or the full path for a drive root.
+fn bookmark_label(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.to_string_lossy().into_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }

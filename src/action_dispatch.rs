@@ -461,6 +461,15 @@ impl Drift {
                 }
                 cx.notify();
             }
+            "bookmark.toggle" => {
+                match self.bookmark_target(active) {
+                    Some(path) => self.toggle_bookmark(&path),
+                    None => {
+                        self.chrome.status_message = Some("Open a folder to bookmark it".into())
+                    }
+                }
+                cx.notify();
+            }
             "options.open" => {
                 self.close_overlays();
                 self.open_overlay(Overlay::Options);
