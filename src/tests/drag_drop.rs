@@ -1237,6 +1237,55 @@ fn tab_pointer_drag_creates_a_split_and_local_strips(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn middle_click_on_a_tab_closes_it(cx: &mut TestAppContext) {
+    let _config = isolated_config("tab-middle-close");
+    let (window, view) = tab_test_window(cx, Box::new(fs::MockBackend::default()));
+    cx.update_window(window, |_, window, cx| {
+        let tab = view.update(cx, |this, cx| {
+            let path = this.panels[&PanelId::from(0)].current.clone();
+            this.panel_add_tab(PanelId::from(0), path, true, cx);
+            this.panels[&PanelId::from(0)].tabs.id(1).unwrap()
+        });
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).panels[&PanelId::from(0)].tabs.len(), 2);
+
+        let position = window
+            .find(SharedString::from(format!("p0-tab-{tab}")))
+            .bounds()
+            .center();
+        for event in [
+            MouseDownEvent {
+                button: MouseButton::Middle,
+                position,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            MouseUpEvent {
+                button: MouseButton::Middle,
+                position,
+                modifiers: Default::default(),
+                click_count: 1,
+            }
+            .to_platform_input(),
+        ] {
+            window.dispatch_event(event, cx);
+        }
+        window.render_frame(cx);
+
+        let this = view.read(cx);
+        assert_eq!(
+            this.panels[&PanelId::from(0)].tabs.len(),
+            1,
+            "a middle-click release on a tab must close that tab"
+        );
+        assert!(this.panels[&PanelId::from(0)].tabs.id(0) != Some(tab));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn right_in_the_filter_opens_the_highlighted_folder(cx: &mut TestAppContext) {
     let _config = isolated_config("filter-right-child");
     let dir = fixture_dir("filter-right-child");

@@ -83,6 +83,25 @@ impl Drift {
                             .close_if_matches(|o| matches!(o, Overlay::TabOptions(_)));
                         this.panel_activate_tab(id, i, window, cx);
                     }))
+                    // Middle-click closes the tab, matching the tooltip's
+                    // `MouseMiddle` hint. Mouse-up matches the sidebar's
+                    // middle-button handlers.
+                    .on_mouse_up(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            if this.tabs_busy() {
+                                return;
+                            }
+                            this.active = id;
+                            let Some(index) =
+                                this.panels.get(&id).and_then(|p| p.tabs.index_of(tab_id))
+                            else {
+                                return;
+                            };
+                            this.panel_close_tab(id, index, window, cx);
+                        }),
+                    )
                     .on_drag(
                         TabDrag {
                             from: id,
