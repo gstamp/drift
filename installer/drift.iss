@@ -22,7 +22,10 @@ OutputBaseFilename=drift-v{#AppVersion}-windows-x64-setup
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
-CloseApplications=yes
+; "force" asks for a graceful close first and then forces any Drift that is still
+; running. With "yes" the graceful request fails and the install stops, asking the
+; user to close Drift by hand.
+CloseApplications=force
 CloseApplicationsFilter={#AppExeName}
 RestartApplications=no
 Compression=lzma2
