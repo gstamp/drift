@@ -44,6 +44,7 @@ impl OperationDetails {
             return None;
         }
         let mut lines = report.failures.clone();
+        lines.extend(report.failure_details.iter().cloned());
         if let Some(error) = &report.operation_error {
             lines.push(error.clone());
         }

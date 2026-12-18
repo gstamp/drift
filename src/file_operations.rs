@@ -37,6 +37,9 @@ pub(super) struct ReportCounts {
     pub(super) not_done: usize,
     /// Items left alone on purpose, such as a name clash answered with Skip.
     pub(super) skipped: usize,
+    /// Files and folders one by one, contents included, when the work
+    /// counted them.
+    pub(super) items: Option<fs::ItemTally>,
 }
 
 impl ReportCounts {
@@ -51,6 +54,7 @@ impl ReportCounts {
                 .max(usize::from(report.operation_error.is_some())),
             not_done: report.cancelled_items,
             skipped: report.skipped,
+            items: report.items,
         }
     }
 

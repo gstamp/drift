@@ -75,6 +75,9 @@ pub struct OperationReport {
     pub cancelled_items: usize,
     pub cancelled: bool,
     pub failures: Vec<String>,
+    /// More failures inside the requested items, beyond the first one each
+    /// line in `failures` names. Shown in the results, not counted.
+    pub failure_details: Vec<String>,
     /// Batch-level failure details that do not correspond to one source item.
     pub operation_error: Option<String>,
     /// Source paths that did not finish and are safe to offer for a retry.
@@ -82,6 +85,17 @@ pub struct OperationReport {
     /// For a Recycle Bin delete: each completed path and the ID of the
     /// Recycle Bin item it became, as the Shell reported them.
     pub recycle_ids: Vec<(PathBuf, PathBuf)>,
+    /// Every file and folder handled, contents included, when the work
+    /// counted them. A folder that failed on one locked file still deleted
+    /// everything else inside it.
+    pub items: Option<ItemTally>,
+}
+
+/// Items counted one by one, including everything inside folders.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ItemTally {
+    pub done: u64,
+    pub failed: u64,
 }
 
 impl OperationReport {

@@ -396,11 +396,21 @@ impl Job {
     pub(crate) fn result_summary(&self) -> Option<ResultSummary> {
         let counts = self.counts.as_ref()?;
         let plural = |count: usize| if count == 1 { "" } else { "s" };
-        let title = if counts.failed > 0 {
+        // Item tallies count inside folders: a folder kept by one locked
+        // file still deleted everything else in it.
+        let (done, failed) = counts
+            .items
+            .map_or((counts.completed, counts.failed), |items| {
+                (
+                    items.done as usize,
+                    (items.failed as usize).max(counts.failed),
+                )
+            });
+        let title = if failed > 0 {
             format!(
                 "{} item{} couldn't be {}",
-                counts.failed,
-                plural(counts.failed),
+                crate::fs::format_count(failed as u64),
+                plural(failed),
                 lowercase_first(&counts.verb)
             )
         } else if counts.not_done > 0 {
@@ -415,8 +425,8 @@ impl Job {
         };
         Some(ResultSummary {
             title,
-            done: counts.completed,
-            failed: counts.failed,
+            done,
+            failed,
             not_done: counts.not_done,
             skipped: counts.skipped,
         })
@@ -426,10 +436,19 @@ impl Job {
     /// only a fallback, since it can carry a long first-failure path.
     pub(crate) fn headline(&self) -> String {
         match (self.state, &self.counts) {
-            (JobState::Finished(Outcome::Failed), Some(counts)) => format!(
-                "{}: {} done, {} failed",
-                counts.verb, counts.completed, counts.failed
-            ),
+            (JobState::Finished(Outcome::Failed), Some(counts)) => {
+                let (done, failed) = counts
+                    .items
+                    .map_or((counts.completed as u64, counts.failed as u64), |items| {
+                        (items.done, items.failed.max(counts.failed as u64))
+                    });
+                format!(
+                    "{}: {} done, {} failed",
+                    counts.verb,
+                    crate::fs::format_count(done),
+                    crate::fs::format_count(failed)
+                )
+            }
             (JobState::Finished(Outcome::Cancelled), Some(counts)) => format!(
                 "Canceled: {} of {} {}",
                 counts.completed,
@@ -1071,6 +1090,7 @@ mod tests {
             failed,
             not_done,
             skipped: 0,
+            items: None,
         }
     }
 
@@ -1331,6 +1351,21 @@ mod tests {
         let summary = ops.job(stopped).unwrap().result_summary().unwrap();
         assert_eq!(summary.title, "Stopped after 3 of 10 items");
         assert_eq!(summary.not_done, 7);
+        // A folder kept by two locked files still deleted the rest of it.
+        let (folder, _) = submit(&mut ops, t0);
+        let tallied = ReportCounts {
+            items: Some(crate::fs::ItemTally {
+                done: 40_000,
+                failed: 2,
+            }),
+            ..counts("Permanently deleted", 0, 1, 0)
+        };
+        ops.finish_running(&completion("x", Some(tallied), true), None, t0);
+        let job = ops.job(folder).unwrap();
+        let summary = job.result_summary().unwrap();
+        assert_eq!(summary.title, "2 items couldn't be permanently deleted");
+        assert_eq!((summary.done, summary.failed), (40_000, 2));
+        assert_eq!(job.headline(), "Permanently deleted: 40.0K done, 2 failed");
     }
 
     #[test]

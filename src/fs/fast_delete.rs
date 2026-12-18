@@ -123,32 +123,35 @@ enum Task {
 #[derive(Default)]
 struct Failures {
     first: Mutex<Vec<(Wide, String)>>,
+    count: AtomicU64,
 }
 
 impl Failures {
     const KEPT: usize = 64;
 
     fn record(&self, path: &[u16], error: &io::Error) {
+        self.count.fetch_add(1, Ordering::Relaxed);
         let mut first = self.first.lock().unwrap_or_else(PoisonError::into_inner);
         if first.len() < Self::KEPT {
             first.push((path.to_vec(), error.to_string()));
         }
     }
 
-    /// The first failure at or under `root`: where, what, and whether it was
-    /// `root` itself.
-    fn under(&self, root: &[u16]) -> Option<(String, String, bool)> {
+    /// The kept failures at or under `root`, in the order they happened:
+    /// where, what, and whether it was `root` itself.
+    fn under(&self, root: &[u16]) -> Vec<(String, String, bool)> {
         let root = &root[..root.len().saturating_sub(1)];
         let first = self.first.lock().unwrap_or_else(PoisonError::into_inner);
         first
             .iter()
-            .find(|(path, _)| {
+            .filter(|(path, _)| {
                 let path = &path[..path.len().saturating_sub(1)];
                 // Failure paths are built onto the root's own spelling.
                 path.starts_with(root)
                     && (path.len() == root.len() || path[root.len()] == b'\\' as u16)
             })
             .map(|(path, error)| (display(path), error.clone(), path.len() == root.len() + 1))
+            .collect()
     }
 }
 
@@ -482,6 +485,8 @@ pub(crate) fn delete_natively(paths: &[PathBuf], known_items: Option<u64>) -> Op
     let failures = Failures::default();
     let stop = AtomicBool::new(false);
     let mut report = OperationReport::default();
+    // Requested items that failed without a delete attempt to record it.
+    let mut unrecorded_failures = 0;
 
     // Each requested path, with what to check once the work is done.
     let mut targets: Vec<(&PathBuf, Wide)> = Vec::with_capacity(paths.len());
@@ -495,6 +500,7 @@ pub(crate) fn delete_natively(paths: &[PathBuf], known_items: Option<u64>) -> Op
                     "{}: item was unavailable before deletion",
                     path.display()
                 ));
+                unrecorded_failures += 1;
                 continue;
             }
             Err(error) => {
@@ -503,6 +509,7 @@ pub(crate) fn delete_natively(paths: &[PathBuf], known_items: Option<u64>) -> Op
                     path.display()
                 ));
                 report.retry_paths.push(path.clone());
+                unrecorded_failures += 1;
                 continue;
             }
         };
@@ -511,6 +518,7 @@ pub(crate) fn delete_natively(paths: &[PathBuf], known_items: Option<u64>) -> Op
             Err(error) => {
                 report.failures.push(format!("{}: {error}", path.display()));
                 report.retry_paths.push(path.clone());
+                unrecorded_failures += 1;
                 continue;
             }
         };
@@ -588,25 +596,46 @@ pub(crate) fn delete_natively(paths: &[PathBuf], known_items: Option<u64>) -> Op
                 ));
                 report.retry_paths.push(path.clone());
                 report.uncertain_paths.push(path.clone());
+                unrecorded_failures += 1;
             }
             Ok(_) if stopped => {
                 report.cancelled_items += 1;
                 report.retry_paths.push(path.clone());
             }
             Ok(_) => {
-                let reason = match failures.under(&wide) {
-                    Some((_, error, true)) => error,
-                    Some((failed, error, false)) => format!("could not delete {failed}: {error}"),
-                    None => "item remains after deletion".to_string(),
+                let reason = |(failed, error, own): &(String, String, bool)| {
+                    if *own {
+                        error.clone()
+                    } else {
+                        format!("could not delete {failed}: {error}")
+                    }
                 };
-                report
-                    .failures
-                    .push(format!("{}: {reason}", path.display()));
+                let found = failures.under(&wide);
+                let first = found.first().map_or_else(
+                    || {
+                        unrecorded_failures += 1;
+                        "item remains after deletion".to_string()
+                    },
+                    reason,
+                );
+                report.failures.push(format!("{}: {first}", path.display()));
+                // The rest show in the results without adding requested
+                // items to the count.
+                report.failure_details.extend(
+                    found
+                        .iter()
+                        .skip(1)
+                        .map(|failure| format!("{}: {}", path.display(), reason(failure))),
+                );
                 report.retry_paths.push(path.clone());
             }
         }
     }
     report.cancelled = stopped;
+    report.items = Some(ItemTally {
+        done: counters.deleted.load(Ordering::Relaxed),
+        failed: failures.count.load(Ordering::Relaxed) + unrecorded_failures,
+    });
     report
 }
 
@@ -707,19 +736,34 @@ mod tests {
         let root = fixture("locked");
         let tree = root.join("tree");
         build_tree(&tree, 4, 10);
-        let locked_path = tree.join("d1").join("locked.txt");
-        std::fs::write(&locked_path, b"x").unwrap();
-        // No FILE_SHARE_DELETE: the file cannot be deleted while open.
-        let locked = {
-            use std::os::windows::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
-                .read(true)
-                .share_mode(0)
-                .open(&locked_path)
-                .unwrap()
-        };
+        let locked_paths = [
+            tree.join("d1").join("locked.txt"),
+            tree.join("d2").join("held.txt"),
+        ];
+        // No FILE_SHARE_DELETE: a file cannot be deleted while open.
+        let locked: Vec<_> = locked_paths
+            .iter()
+            .map(|path| {
+                use std::os::windows::fs::OpenOptionsExt;
+                std::fs::write(path, b"x").unwrap();
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(path)
+                    .unwrap()
+            })
+            .collect();
         let other = root.join("other");
         build_tree(&other, 2, 5);
+        // Every file and folder, the two requested folders included.
+        fn count(path: &Path) -> u64 {
+            1 + std::fs::read_dir(path).map_or(0, |entries| {
+                entries
+                    .map(|entry| count(&entry.unwrap().path()))
+                    .sum::<u64>()
+            })
+        }
+        let before = count(&tree) + count(&other);
 
         let report = delete_natively(&[tree.clone(), other.clone()], None);
         drop(locked);
@@ -727,13 +771,29 @@ mod tests {
         assert_eq!(report.completed, 1);
         assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
         assert!(
-            report.failures[0].contains("locked.txt"),
+            report.failures[0].contains("locked.txt") || report.failures[0].contains("held.txt"),
             "{}",
             report.failures[0]
         );
+        // The second locked file shows in the results without counting as
+        // another requested item.
+        assert_eq!(
+            report.failure_details.len(),
+            1,
+            "{:?}",
+            report.failure_details
+        );
+        // Kept: both locked files, their folders and the requested folder.
+        assert_eq!(
+            report.items,
+            Some(ItemTally {
+                done: before - 5,
+                failed: 2
+            })
+        );
         assert_eq!(report.retry_paths, vec![tree.clone()]);
         assert!(!other.exists());
-        assert!(locked_path.exists());
+        assert!(locked_paths.iter().all(|path| path.exists()));
         assert!(!tree.join("d0").exists(), "unaffected folders are gone");
     }
 
