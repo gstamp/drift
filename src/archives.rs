@@ -1531,7 +1531,7 @@ pub(crate) mod tests {
                 crate::fs::TransferMode::Move,
             ),
             crate::fs::delete_to_recycle_bin(&[archive.join("top.txt")]),
-            crate::fs::permanently_delete(&[archive.join("bin")]),
+            crate::fs::permanently_delete_counted(&[archive.join("bin")], None),
             crate::fs::duplicate_paths(&[archive.join("top.txt")]),
         ] {
             assert_eq!(report.completed, 0);

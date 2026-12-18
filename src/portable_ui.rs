@@ -856,37 +856,9 @@ impl Drift {
                 return;
             }
         }
-        let device = first.item.device_name.clone();
-        let title = if items.len() == 1 && first.is_folder {
-            "Delete Folder".to_string()
-        } else if items.len() == 1 {
-            "Delete File".to_string()
-        } else {
-            "Delete Items".to_string()
-        };
-        let detail = delete_detail(
-            &first.item.name,
-            items.len(),
-            &device,
-            crate::webdav::is_server_device(&first.item.device_id),
-        );
-        let owner = windows_tab_drag::handle(window);
-        self.chrome.status_message = Some("Waiting for delete confirmation…".into());
-        cx.spawn(async move |this, cx| {
-            let confirmed = cx
-                .background_executor()
-                .spawn(async move { confirm_permanent_delete(&title, &detail, owner) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if confirmed {
-                    this.queue_portable_delete(items);
-                } else {
-                    this.chrome.status_message = Some("Delete canceled".into());
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        let consequence =
+            delete_consequence(crate::webdav::is_server_device(&first.item.device_id));
+        self.ask_portable_delete(items, consequence, window, cx);
     }
 
     pub(super) fn queue_portable_delete(&mut self, items: Vec<PortableSource>) {
@@ -1380,19 +1352,13 @@ fn portable_location_allows_action(id: &str) -> bool {
         || matches!(id, "file.undo" | "file.redo")
 }
 
-/// The body of the permanent-delete confirmation for device or server items.
-fn delete_detail(first_name: &str, count: usize, device: &str, on_server: bool) -> String {
-    let what = if count == 1 {
-        format!("\"{first_name}\"")
-    } else {
-        format!("these {count} items")
-    };
-    let consequence = if on_server {
+/// What a permanent delete of device or server items means for the user.
+fn delete_consequence(on_server: bool) -> &'static str {
+    if on_server {
         "Drift can't undo this. If the server keeps deleted files, you can restore from there."
     } else {
         "Devices have no Recycle Bin, so this can't be undone."
-    };
-    format!("Permanently delete {what} from {device}?\n\n{consequence}")
+    }
 }
 
 #[cfg(test)]
@@ -1401,17 +1367,9 @@ mod tests {
     use crate::fs::TransferMode;
 
     #[test]
-    fn delete_detail_names_the_item_before_the_consequence() {
-        assert_eq!(
-            super::delete_detail("photo.jpg", 1, "drift on zoe", true),
-            "Permanently delete \"photo.jpg\" from drift on zoe?\n\n\
-             Drift can't undo this. If the server keeps deleted files, you can restore from there."
-        );
-        assert_eq!(
-            super::delete_detail("a.txt", 3, "Pixel 9a", false),
-            "Permanently delete these 3 items from Pixel 9a?\n\n\
-             Devices have no Recycle Bin, so this can't be undone."
-        );
+    fn delete_consequence_says_where_a_deleted_item_can_still_be_found() {
+        assert!(super::delete_consequence(true).contains("If the server keeps deleted files"));
+        assert!(super::delete_consequence(false).contains("Devices have no Recycle Bin"));
     }
 
     fn generation(id: u64) -> ClipboardGeneration {

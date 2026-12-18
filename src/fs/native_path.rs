@@ -82,6 +82,44 @@ pub(crate) fn windows_api_path(path: &Path) -> io::Result<Vec<u16>> {
     ))
 }
 
+/// Like [`windows_api_path`], but always in the `\\?\` form, so names joined
+/// onto it may grow past the legacy MAX_PATH limit. The result is
+/// NUL-terminated and has no trailing separator.
+#[cfg(windows)]
+pub(crate) fn verbatim_windows_path(path: &Path) -> io::Result<Vec<u16>> {
+    const VERBATIM_PREFIX: &[u16] = &[b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
+    const EXTENDED_UNC_PREFIX: &[u16] = &[
+        b'\\' as u16,
+        b'\\' as u16,
+        b'?' as u16,
+        b'\\' as u16,
+        b'U' as u16,
+        b'N' as u16,
+        b'C' as u16,
+        b'\\' as u16,
+    ];
+    let api = windows_api_path(path)?;
+    let mut raw = api[..api.len().saturating_sub(1)].to_vec();
+    while raw.len() > 3 && raw.last().is_some_and(|unit| is_path_separator(*unit)) {
+        raw.pop();
+    }
+    if raw.starts_with(VERBATIM_PREFIX) {
+        raw.push(0);
+        return Ok(raw);
+    }
+    if !is_fully_qualified_windows_path(&raw) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Only drive and network paths can be deleted directly",
+        ));
+    }
+    Ok(extended_windows_path(
+        &raw,
+        VERBATIM_PREFIX,
+        EXTENDED_UNC_PREFIX,
+    ))
+}
+
 #[cfg_attr(not(windows), allow(dead_code))]
 fn is_fully_qualified_windows_path(path: &[u16]) -> bool {
     (path.len() >= 3 && path[1] == b':' as u16 && is_path_separator(path[2]))

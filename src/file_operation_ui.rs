@@ -2,9 +2,8 @@ use super::operation_lifecycle::{
     self as lifecycle, first_parent, Placement, PreparedJob, TransferRequest, TransferTarget,
 };
 use super::{
-    adjacent_panel, confirm_destructive_action, confirm_permanent_delete, drag_cue, file_history,
-    file_operations, fs, operation_jobs, operation_recovery, ClipboardEntry, ClipboardItem, Drift,
-    ExternalPaths, PanelId,
+    adjacent_panel, drag_cue, file_history, file_operations, fs, operation_jobs,
+    operation_recovery, ClipboardEntry, ClipboardItem, Drift, ExternalPaths, PanelId,
 };
 use crate::overlay::Overlay;
 use gpui_kit::Context;
@@ -633,56 +632,18 @@ impl Drift {
         ));
     }
 
-    pub(super) fn queue_permanent_delete(&mut self, paths: Vec<PathBuf>, owner: usize) {
-        if paths.is_empty() {
-            return;
-        }
+    /// Empty the Recycle Bin, which the user has already confirmed.
+    pub(super) fn queue_empty_recycle_bin(&mut self) {
         if self.operations_hub.pending {
             self.chrome.status_message =
                 Some("Wait for the current file operation to finish".into());
             return;
         }
         self.begin_file_operation();
-        self.chrome.status_message = Some("Waiting for permanent-delete confirmation…".into());
+        self.chrome.status_message = Some("Emptying the Recycle Bin…".into());
         let tx = self.operations_hub.tx.clone();
         thread::spawn(move || {
-            // MessageBox pumps messages. Run it outside a borrowed GPUI callback
-            // so foreground tasks can continue without re-entering AppCell.
-            let complete = if confirm_permanent_delete(
-                &operation_recovery::permanent_delete_title(&paths),
-                &operation_recovery::permanent_delete_detail(&paths),
-                owner,
-            ) {
-                let report = fs::permanently_delete(&paths);
-                let impact = file_operations::impact_for_completed_paths(&report, false);
-                file_operations::Completion::from_report(report, "Permanently deleted", impact)
-            } else {
-                file_operations::Completion::message("Permanent deletion canceled")
-            };
-            let _ = tx.send(complete);
-        });
-    }
-
-    pub(super) fn queue_empty_recycle_bin(&mut self, count: u32, owner: usize) {
-        if self.operations_hub.pending {
-            self.chrome.status_message =
-                Some("Wait for the current file operation to finish".into());
-            return;
-        }
-        self.begin_file_operation();
-        self.chrome.status_message = Some("Waiting for Empty Recycle Bin confirmation…".into());
-        let tx = self.operations_hub.tx.clone();
-        thread::spawn(move || {
-            let complete = if confirm_destructive_action(
-                "Empty the Recycle Bin?",
-                &format!("This permanently deletes all {count} item(s) in the Recycle Bin on all drives. This cannot be undone."),
-                owner,
-            ) {
-                file_operations::empty_recycle_bin()
-            } else {
-                file_operations::Completion::message("Empty Recycle Bin canceled")
-            };
-            let _ = tx.send(complete);
+            let _ = tx.send(file_operations::empty_recycle_bin());
         });
     }
 
@@ -750,10 +711,8 @@ impl Drift {
                 .jobs
                 .finish_running(&completion, history_id, self.clock.now());
         self.chrome.status_message = Some(completion.message);
-        // A job's results open from its row or the status bar, not on their
-        // own: a background failure must not interrupt the user. Work outside
-        // the job list (permanent delete, Empty Recycle Bin) has no row, so
-        // its results still open at once. An open dialog keeps its content.
+        // Work outside the job list (Empty Recycle Bin) has no row, so its
+        // results open at once. An open dialog keeps its content.
         if job.is_none() {
             self.overlays
                 .set(Overlay::OperationDetails, completion.details.is_some());
@@ -761,6 +720,21 @@ impl Drift {
         if job.is_none() || !self.overlays.is(Overlay::OperationDetails) {
             self.operations_hub.details = completion.details;
             self.operations_hub.details_job = job;
+        }
+        // A job that failed opens its results, so the problem cannot pass
+        // unnoticed in the status bar. It never replaces another popup or
+        // interrupts a rename; the pill keeps reporting it then.
+        if let Some((id, headline)) = job.and_then(|id| {
+            let job = self.operations_hub.jobs.job(id)?;
+            (job.state == operation_jobs::JobState::Finished(operation_jobs::Outcome::Failed))
+                .then(|| (id, job.headline()))
+        }) {
+            // The status bar keeps the short headline; the long first
+            // failure is in the results.
+            self.chrome.status_message = Some(headline);
+            if self.overlays.current().is_none() && self.rename.inline.is_none() {
+                self.show_job_results(id);
+            }
         }
         if let Some(update) = completion.pending_transfer_update {
             if let Some(next) = file_operations::pending_transfer_after_operation(

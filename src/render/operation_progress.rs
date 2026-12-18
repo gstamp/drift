@@ -504,17 +504,9 @@ impl Drift {
         }
         if matches!(job.state, JobState::Running | JobState::Queued) {
             let fraction = job.progress.fraction();
-            let stats = fraction
-                .filter(|_| job.state == JobState::Running)
-                .map(|fraction| {
-                    let percent = format!("{}%", (fraction * 100.0) as u32);
-                    match job.remaining(now) {
-                        Some(left) => {
-                            format!("{percent} · {}", operation_jobs::format_remaining(left))
-                        }
-                        None => percent,
-                    }
-                });
+            let stats = (job.state == JobState::Running)
+                .then(|| operation_jobs::progress_stats(job, now))
+                .flatten();
             body = body
                 .child(progress_track(
                     element_id("bar"),

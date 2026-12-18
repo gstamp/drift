@@ -1,5 +1,6 @@
 mod command_ui;
 mod content_zoom;
+mod delete_confirm_ui;
 mod file_details;
 mod file_visuals;
 mod geometry_trackers;
@@ -7,6 +8,7 @@ mod layout_save_ui;
 mod modal_dialog;
 mod operation_feedback;
 mod operation_progress;
+mod operation_results_ui;
 mod options;
 mod panel_content;
 mod panel_layout;
@@ -387,6 +389,7 @@ impl Render for Drift {
         let server_remove = self.server_remove_el(cx);
         let server_menu = self.server_menu_el(window, cx);
         let operation_result = self.operation_result_popup(window, cx);
+        let delete_confirm = self.delete_confirm_popup(window, cx);
         if self.chrome.window_handle == 0 {
             self.chrome.window_handle = windows_tab_drag::handle(window);
         }
@@ -778,11 +781,22 @@ impl Render for Drift {
                     return;
                 }
 
+                // The delete confirmation takes every key, so nothing behind it
+                // runs while it asks. A held key never answers it.
+                if this.overlays.is(Overlay::DeleteConfirm) {
+                    if !e.is_held && !e.keystroke.modifiers.modified() {
+                        match key {
+                            "escape" => this.cancel_delete_confirm(window, cx),
+                            "enter" => this.accept_delete_confirm(window, cx),
+                            _ => {}
+                        }
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.overlays.is(Overlay::OperationDetails) {
-                    if key == "escape" {
-                        this.close_overlay_if(Overlay::OperationDetails);
-                        window.focus(&this.chrome.focus_handle, cx);
-                        cx.notify();
+                    if matches!(key, "escape" | "enter") && !e.is_held {
+                        this.close_operation_results(window, cx);
                     }
                     cx.stop_propagation();
                     return;
@@ -1796,6 +1810,7 @@ impl Render for Drift {
             .when_some(operation_pill, |element, pill| element.child(pill))
             .when_some(operation_list, |element, list| element.child(list))
             .when_some(operation_result, |element, popup| element.child(popup))
+            .when_some(delete_confirm, |element, popup| element.child(popup))
             .when_some(self.sidebar_group_popup(window, cx), |el, popup| {
                 el.child(popup)
             })

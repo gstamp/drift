@@ -125,7 +125,7 @@ try {
         'src/fs/volume.rs' = 10
         'src/instance.rs' = 17
         'src/layout_chrome.rs' = 7
-        'src/main.rs' = 7
+        'src/main.rs' = 6
         'src/panels.rs' = 1
         'src/portable_devices/wpd.rs' = 76
         'src/portable_transfer.rs' = 1

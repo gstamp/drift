@@ -79,6 +79,9 @@ pub struct OperationReport {
     pub operation_error: Option<String>,
     /// Source paths that did not finish and are safe to offer for a retry.
     pub retry_paths: Vec<PathBuf>,
+    /// For a Recycle Bin delete: each completed path and the ID of the
+    /// Recycle Bin item it became, as the Shell reported them.
+    pub recycle_ids: Vec<(PathBuf, PathBuf)>,
 }
 
 impl OperationReport {

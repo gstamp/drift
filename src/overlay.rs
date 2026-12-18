@@ -41,6 +41,9 @@ pub(crate) enum Overlay {
     Options,
     AppMenu,
     OperationDetails,
+    /// The confirmation before a permanent delete or emptying the Recycle
+    /// Bin. Its data lives on `OperationsHub::confirm`.
+    DeleteConfirm,
     /// The context menu. Its data lives on `Drift::context_menu`.
     ContextMenu,
     /// The name prompt. Its data lives on `Drift::name_prompt`.

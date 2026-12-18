@@ -19,12 +19,16 @@ pub(crate) struct OperationsHub {
     pub(crate) details: Option<OperationDetails>,
     /// The job whose results `details` shows, if any.
     pub(crate) details_job: Option<u64>,
+    /// Set once Copy report is used, until the results dialog closes.
+    pub(crate) report_copied: bool,
     pub(crate) pending_transfer: Option<PendingTransfer>,
     /// Generation for the next transfer; a stale transfer result is rejected.
     pub(crate) transfer_generation: u64,
     pub(crate) history: FileOperationHistory,
     /// Whether an owned Shell operation may prompt. Set in `new`.
     pub(crate) own_shell_prompts: bool,
+    /// The open (or fading) confirmation before a permanent delete.
+    pub(crate) confirm: Option<crate::delete_confirm::DeleteConfirm>,
 }
 
 impl OperationsHub {
@@ -36,10 +40,12 @@ impl OperationsHub {
             jobs: Operations::default(),
             details: None,
             details_job: None,
+            report_copied: false,
             pending_transfer: None,
             transfer_generation: 1,
             history: FileOperationHistory::default(),
             own_shell_prompts: true,
+            confirm: None,
         }
     }
 }

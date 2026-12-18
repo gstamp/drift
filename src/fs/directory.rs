@@ -1269,6 +1269,7 @@ fn apply_stats(row: &mut FileEntry, stats: FolderStats) {
         bytes: stats.bytes,
         folders: stats.folders,
         files: stats.files,
+        complete: stats.complete,
     });
     if !stats.known {
         row.view.folders = "Partial".into();

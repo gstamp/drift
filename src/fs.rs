@@ -34,7 +34,7 @@ pub(crate) use file_name::validate_file_name;
 pub use format::{format_count, format_filename_date, format_modified, format_size};
 pub use recycle_bin::{
     empty_recycle_bin, is_recycle_bin_path, read_recycle_bin, recycle_bin_item_count,
-    restore_recycle_bin_items, RecycleBinItem, RECYCLE_BIN_PATH,
+    restore_recycle_bin_items, RECYCLE_BIN_PATH,
 };
 
 use native_path::{windows_api_path, windows_shell_path};
@@ -43,6 +43,8 @@ use volume::{drive_media, is_network_location, DriveMedia};
 mod clipboard;
 mod delete;
 mod drives;
+#[cfg(windows)]
+mod fast_delete;
 mod listing;
 mod shell_ops;
 mod shell_transfer;

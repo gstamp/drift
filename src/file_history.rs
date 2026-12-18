@@ -381,13 +381,6 @@ fn ensure_path_is_absent(path: &Path) -> Result<(), crate::fs::FsError> {
 }
 
 fn recycle_path(path: &Path) -> Result<(PathBuf, MutationImpact), ApplyItemError> {
-    let before = fs::read_recycle_bin().map_err(|error| {
-        ApplyItemError::no_change(format!("Could not inspect the Recycle Bin: {error}"))
-    })?;
-    let known_ids = before
-        .into_iter()
-        .map(|item| item.id)
-        .collect::<std::collections::HashSet<_>>();
     let path_buf = path.to_path_buf();
     let report = fs::delete_to_recycle_bin(std::slice::from_ref(&path_buf));
     let confirmed_removed = report.completed == 1
@@ -416,17 +409,11 @@ fn recycle_path(path: &Path) -> Result<(PathBuf, MutationImpact), ApplyItemError
         });
     }
     let impact = recycle_change_impact(path);
-    let items = fs::read_recycle_bin().map_err(|error| ApplyItemError {
-        message: format!("Could not identify the Recycle Bin item: {error}"),
-        mutation_impact: Box::new(impact.clone()),
-    })?;
-    items
+    report
+        .recycle_ids
         .into_iter()
-        .find(|item| {
-            !known_ids.contains(&item.id)
-                && fs::rename_paths_equal(&recycle_item_original_path(item), path)
-        })
-        .map(|item| (item.id, impact.clone()))
+        .find(|(recycled, _)| fs::rename_paths_equal(recycled, path))
+        .map(|(_, id)| (id, impact.clone()))
         .ok_or_else(|| ApplyItemError {
             message: format!(
                 "Could not identify the Recycle Bin copy of {}",
@@ -467,27 +454,15 @@ fn restore_report_impact(report: &fs::OperationReport) -> MutationImpact {
         })
 }
 
-fn recycle_item_original_path(item: &fs::RecycleBinItem) -> PathBuf {
-    PathBuf::from(&item.original_location).join(&item.name)
-}
-
-pub(crate) fn recycle_history_items(
-    paths: &[PathBuf],
-    before_ids: &std::collections::HashSet<PathBuf>,
-    items: &[fs::RecycleBinItem],
-) -> Vec<FileHistoryItem> {
-    paths
+/// History for paths the Shell moved to the Recycle Bin, from the
+/// (path, Recycle Bin ID) pairs it reported.
+pub(crate) fn recycled_history_items(recycled: &[(PathBuf, PathBuf)]) -> Vec<FileHistoryItem> {
+    recycled
         .iter()
-        .filter_map(|path| {
-            let item = items.iter().find(|item| {
-                !before_ids.contains(&item.id)
-                    && fs::rename_paths_equal(&recycle_item_original_path(item), path)
-            })?;
-            Some(FileHistoryItem::Recycle {
-                path: path.clone(),
-                recycle_id: Some(item.id.clone()),
-                forward_to_bin: true,
-            })
+        .map(|(path, id)| FileHistoryItem::Recycle {
+            path: path.clone(),
+            recycle_id: Some(id.clone()),
+            forward_to_bin: true,
         })
         .collect()
 }

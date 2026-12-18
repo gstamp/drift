@@ -6,6 +6,10 @@ https://github.com/user-attachments/assets/66b9eab9-b446-4507-adac-80f004085ffb
 
 ## Features
 
+### Fast
+
+Speed is a design goal, and we measure it. Permanent delete (Shift+Delete) uses Drift's own parallel delete engine instead of the Windows shell. On a folder of about 50,000 items it finishes in under 2 seconds. The Windows shell took 24 to 36 seconds on the same folder. Deletes run in the background with a progress card that counts items, so you can keep working. Moving a file to the Recycle Bin takes about 45 ms.
+
 ### Tabs and split panels
 
 Drag a tab to reorder it, drop it into another panel, or drop it near a panel edge to split the view. Each split panel has its own tab strip.

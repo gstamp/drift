@@ -1,6 +1,5 @@
 //! File-operation outcomes, retry state, and their user-visible completion policy.
 use crate::{file_history, fs, operation_impact::MutationImpact, operation_recovery};
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
@@ -417,24 +416,16 @@ fn transfer_succeeded(report: &fs::OperationReport) -> bool {
 }
 
 pub(super) fn delete_to_recycle_bin(paths: Vec<PathBuf>) -> Completion {
-    let before_ids = fs::read_recycle_bin().ok().map(|items| {
-        items
-            .into_iter()
-            .map(|item| item.id)
-            .collect::<HashSet<_>>()
-    });
+    // The Shell says which Recycle Bin item each path became, so undo needs
+    // no listing of the whole bin (two PowerShell runs) around the delete.
     let report = fs::delete_to_recycle_bin(&paths);
     let mutation_impact = impact_for_completed_paths(&report, true);
-    let history = before_ids
-        .and_then(|before_ids| fs::read_recycle_bin().ok().map(|items| (before_ids, items)))
-        .and_then(|(before_ids, items)| {
-            file_history::FileHistoryEntry::new(
-                "Move to Recycle Bin",
-                file_history::recycle_history_items(&report.completed_paths, &before_ids, &items),
-                true,
-            )
-        })
-        .map(HistoryMutation::Record);
+    let history = file_history::FileHistoryEntry::new(
+        "Move to Recycle Bin",
+        file_history::recycled_history_items(&report.recycle_ids),
+        true,
+    )
+    .map(HistoryMutation::Record);
     let tracked = history.as_ref().map_or(0, |history| match history {
         HistoryMutation::Record(entry) => entry.items.len(),
         HistoryMutation::Apply(_) => 0,
@@ -444,6 +435,14 @@ pub(super) fn delete_to_recycle_bin(paths: Vec<PathBuf>) -> Completion {
     completion.append_untracked_history(completed, tracked);
     completion.history = history;
     completion
+}
+
+/// Permanently delete paths the user has already confirmed. There is no
+/// history entry: nothing can bring them back.
+pub(super) fn permanently_delete(paths: Vec<PathBuf>, known_items: Option<u64>) -> Completion {
+    let report = fs::permanently_delete_counted(&paths, known_items);
+    let impact = impact_for_completed_paths(&report, false);
+    Completion::from_report(report, "Permanently deleted", impact)
 }
 
 pub(super) fn restore_recycle_bin(ids: Option<Vec<PathBuf>>) -> Completion {

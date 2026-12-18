@@ -13,7 +13,7 @@ use crate::operation_recovery::OperationDetails;
 use crate::panels::PanelId;
 use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -50,6 +50,30 @@ struct ProgressInner {
     finished: OnceLock<Instant>,
     /// The Drift window that owns any Shell prompt the job raises. Zero when unknown.
     owner: usize,
+    /// Item counts from work that counts its own items, such as a permanent
+    /// delete: [`ITEMS_NONE`], [`ITEMS_COUNTING`] or [`ITEMS_PROGRESS`].
+    item_phase: AtomicU8,
+    items_done: AtomicU64,
+    items_total: AtomicU64,
+}
+
+const ITEMS_NONE: u8 = 0;
+const ITEMS_COUNTING: u8 = 1;
+const ITEMS_PROGRESS: u8 = 2;
+const ITEMS_OPEN: u8 = 3;
+
+/// What a job that counts its own items has done so far.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ItemCount {
+    /// Still finding out how much there is to do.
+    Counting(u64),
+    Progress {
+        done: u64,
+        total: u64,
+    },
+    /// Done so far when the total turned out wrong, such as a folder that
+    /// grew after the listing counted it.
+    Open(u64),
 }
 
 impl Default for ProgressInner {
@@ -61,6 +85,9 @@ impl Default for ProgressInner {
             cancellable: AtomicBool::new(false),
             finished: OnceLock::new(),
             owner: 0,
+            item_phase: AtomicU8::new(ITEMS_NONE),
+            items_done: AtomicU64::new(0),
+            items_total: AtomicU64::new(0),
         }
     }
 }
@@ -87,6 +114,42 @@ impl ProgressHandle {
         self.0
             .batch_progress
             .store((batches << 32) | u64::from(ratio), Ordering::Relaxed);
+    }
+
+    /// The job is counting what it will do and has found `found` items.
+    pub(crate) fn report_found(&self, found: u64) {
+        self.0.items_total.store(found, Ordering::Relaxed);
+        self.0.item_phase.store(ITEMS_COUNTING, Ordering::Relaxed);
+    }
+
+    /// The job has finished `done` of `total` items. Also sets the share.
+    pub(crate) fn report_items(&self, done: u64, total: u64) {
+        self.0.items_done.store(done, Ordering::Relaxed);
+        self.0.items_total.store(total, Ordering::Relaxed);
+        self.0.item_phase.store(ITEMS_PROGRESS, Ordering::Relaxed);
+        self.report(done, total);
+    }
+
+    /// The job has finished `done` items and no longer knows how many remain.
+    /// The bar turns indeterminate instead of sitting at 100%.
+    pub(crate) fn report_items_open(&self, done: u64) {
+        self.0.items_done.store(done, Ordering::Relaxed);
+        self.0.item_phase.store(ITEMS_OPEN, Ordering::Relaxed);
+        self.report(done, 0);
+    }
+
+    /// Item counts, for work that reports them.
+    pub(crate) fn items(&self) -> Option<ItemCount> {
+        let total = self.0.items_total.load(Ordering::Relaxed);
+        match self.0.item_phase.load(Ordering::Relaxed) {
+            ITEMS_COUNTING => Some(ItemCount::Counting(total)),
+            ITEMS_PROGRESS => Some(ItemCount::Progress {
+                done: self.0.items_done.load(Ordering::Relaxed),
+                total,
+            }),
+            ITEMS_OPEN => Some(ItemCount::Open(self.0.items_done.load(Ordering::Relaxed))),
+            _ => None,
+        }
     }
 
     /// A job that runs several Shell calls says how many, so progress spans
@@ -329,6 +392,36 @@ impl Job {
         Some(elapsed.mul_f32((1.0 - fraction) / fraction))
     }
 
+    /// The results dialog's heading and tallies, when the job kept counts.
+    pub(crate) fn result_summary(&self) -> Option<ResultSummary> {
+        let counts = self.counts.as_ref()?;
+        let plural = |count: usize| if count == 1 { "" } else { "s" };
+        let title = if counts.failed > 0 {
+            format!(
+                "{} item{} couldn't be {}",
+                counts.failed,
+                plural(counts.failed),
+                lowercase_first(&counts.verb)
+            )
+        } else if counts.not_done > 0 {
+            format!(
+                "Stopped after {} of {} item{}",
+                counts.completed,
+                counts.total(),
+                plural(counts.total())
+            )
+        } else {
+            self.headline()
+        };
+        Some(ResultSummary {
+            title,
+            done: counts.completed,
+            failed: counts.failed,
+            not_done: counts.not_done,
+            skipped: counts.skipped,
+        })
+    }
+
     /// A one-line result. Counts come from the report; the message text is
     /// only a fallback, since it can carry a long first-failure path.
     pub(crate) fn headline(&self) -> String {
@@ -355,6 +448,16 @@ impl Job {
             _ => self.spec.title.clone(),
         }
     }
+}
+
+/// A finished job as its results dialog sums it up.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ResultSummary {
+    pub(crate) title: String,
+    pub(crate) done: usize,
+    pub(crate) failed: usize,
+    pub(crate) not_done: usize,
+    pub(crate) skipped: usize,
 }
 
 /// What the floating pill shows, most urgent first.
@@ -772,9 +875,7 @@ impl Operations {
                     .fraction()
                     .map(|fraction| (fraction * 100.0) as u32)
                     .hash(&mut hasher);
-                job.remaining(now)
-                    .map(|left| left.as_secs())
-                    .hash(&mut hasher);
+                progress_stats(job, now).hash(&mut hasher);
             }
         }
         std::mem::discriminant(&self.pill(now)).hash(&mut hasher);
@@ -866,6 +967,37 @@ pub(crate) fn card_on_screen(job: &Job, now: Instant) -> bool {
 }
 
 /// "3 items" or the single item's name.
+/// The line under a running job's bar: "29% · 157.2K of 542.8K items · 1
+/// min left", or "Counting items · 12.3K found" before the work knows its
+/// size. `None` while there is nothing to say.
+pub(crate) fn progress_stats(job: &Job, now: Instant) -> Option<String> {
+    use crate::fs::format_count;
+    let mut parts = Vec::new();
+    match job.progress.items() {
+        Some(ItemCount::Counting(found)) => {
+            return Some(format!("Counting items · {} found", format_count(found)));
+        }
+        Some(ItemCount::Progress { done, total }) => {
+            if let Some(fraction) = job.progress.fraction() {
+                parts.push(format!("{}%", (fraction * 100.0) as u32));
+            }
+            parts.push(format!(
+                "{} of {} items",
+                format_count(done),
+                format_count(total)
+            ));
+        }
+        Some(ItemCount::Open(done)) => {
+            return Some(format!("{} items done", format_count(done)));
+        }
+        None => parts.push(format!("{}%", (job.progress.fraction()? * 100.0) as u32)),
+    }
+    if let Some(left) = job.remaining(now) {
+        parts.push(format_remaining(left));
+    }
+    Some(parts.join(" · "))
+}
+
 pub(crate) fn describe_items(paths: &[std::path::PathBuf], noun: &str) -> String {
     match paths {
         [single] => single
@@ -940,6 +1072,35 @@ mod tests {
             not_done,
             skipped: 0,
         }
+    }
+
+    #[test]
+    fn item_counts_show_under_the_bar_while_counting_and_working() {
+        let start = Instant::now();
+        let mut ops = Operations::default();
+        let (id, _) = submit(&mut ops, start);
+        let job = ops.job(id).unwrap();
+        assert_eq!(progress_stats(job, start), None, "nothing reported yet");
+
+        job.progress.report_found(12_345);
+        assert_eq!(
+            progress_stats(job, start).as_deref(),
+            Some("Counting items · 12.3K found")
+        );
+
+        job.progress.begin_batch();
+        job.progress.report_items(250, 1_000);
+        assert_eq!(
+            progress_stats(job, start).as_deref(),
+            Some("25% · 250 of 1.0K items")
+        );
+
+        job.progress.report_items_open(1_200);
+        assert_eq!(
+            progress_stats(job, start).as_deref(),
+            Some("1.2K items done")
+        );
+        assert_eq!(job.progress.fraction(), None, "the bar turns indeterminate");
     }
 
     fn question(names: &[&str]) -> ConflictQuestion {
@@ -1146,6 +1307,30 @@ mod tests {
         assert_eq!(ops.card_jobs(PanelId::from(0), at(1000)).len(), 1);
         assert!(ops.card_jobs(PanelId::from(0), at(2000)).is_empty());
         assert_eq!(ops.pill(at(1000)), PillState::Hidden);
+    }
+
+    #[test]
+    fn the_results_heading_names_what_failed_or_stopped() {
+        let t0 = Instant::now();
+        let mut ops = Operations::default();
+        let (failed, _) = submit(&mut ops, t0);
+        ops.finish_running(
+            &completion("x", Some(counts("Permanently deleted", 0, 1, 0)), true),
+            None,
+            t0,
+        );
+        let summary = ops.job(failed).unwrap().result_summary().unwrap();
+        assert_eq!(summary.title, "1 item couldn't be permanently deleted");
+        assert_eq!((summary.done, summary.failed), (0, 1));
+        let (stopped, _) = submit(&mut ops, t0);
+        ops.finish_running(
+            &completion("x", Some(counts("Copied", 3, 0, 7)), true),
+            None,
+            t0,
+        );
+        let summary = ops.job(stopped).unwrap().result_summary().unwrap();
+        assert_eq!(summary.title, "Stopped after 3 of 10 items");
+        assert_eq!(summary.not_done, 7);
     }
 
     #[test]

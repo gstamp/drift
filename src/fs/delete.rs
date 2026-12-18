@@ -1,5 +1,6 @@
 //! Delete paths: shell preflight, recycle-bin deletes, and permanent deletes with
-//! verification.
+//! verification. Ordinary permanent deletes run on Drift's own engine in
+//! `fast_delete`; Recycle Bin items and Shell paths keep the Shell.
 
 use super::*;
 
@@ -56,7 +57,7 @@ pub(super) fn delete_paths_with_shell(paths: &[PathBuf], allow_undo: bool) -> Op
     };
     use windows::Win32::UI::Shell::{
         IFileOperation, IShellItem, SHCreateItemFromParsingName, FILEOPERATION_FLAGS,
-        FOFX_ADDUNDORECORD, FOF_ALLOWUNDO,
+        FOFX_ADDUNDORECORD, FOF_ALLOWUNDO, FOF_NOCONFIRMATION,
     };
 
     const CLSID_FILE_OPERATION: GUID = GUID::from_u128(0x3ad05575_8857_4850_9277_11b85bdb8e09);
@@ -102,10 +103,12 @@ pub(super) fn delete_paths_with_shell(paths: &[PathBuf], allow_undo: bool) -> Op
                 return report;
             }
         };
+    // A permanent delete was already confirmed by Drift, so the Shell must
+    // not ask a second time.
     let undo_flags = if allow_undo {
         FOF_ALLOWUNDO.0 | FOFX_ADDUNDORECORD.0
     } else {
-        0
+        FOF_NOCONFIRMATION.0
     };
     let silent_flag = if shell_progress::in_drift_job() {
         windows::Win32::UI::Shell::FOF_SILENT.0
@@ -142,8 +145,21 @@ pub(super) fn delete_paths_with_shell(paths: &[PathBuf], allow_undo: bool) -> Op
         }
     }
 
+    let recycled = allow_undo.then(shell_progress::Recycled::default);
+    // The Shell reports long paths; the request may use another spelling of
+    // the same folder (an 8.3 name, a different case). Each parent still
+    // exists afterwards, so compare through its canonical form.
+    let canonical = |path: &Path| {
+        let parent = std::fs::canonicalize(path.parent()?).ok()?;
+        Some(parent.join(path.file_name()?))
+    };
+    let request_keys = if allow_undo {
+        paths.iter().map(|path| canonical(path)).collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let performed = if queued.iter().any(|queued| *queued) {
-        shell_progress::perform(&operation)
+        shell_progress::perform(&operation, recycled.as_ref())
     } else {
         Ok(())
     };
@@ -200,6 +216,24 @@ pub(super) fn delete_paths_with_shell(paths: &[PathBuf], allow_undo: bool) -> Op
         if error.code().0 != HRESULT_CANCELLED {
             report.operation_error = Some(format!("Windows deletion failed: {error}"));
         }
+    }
+    if let Some(recycled) = recycled {
+        let recycled = std::mem::take(&mut *recycled.lock().unwrap_or_else(|e| e.into_inner()));
+        report.recycle_ids = recycled
+            .into_iter()
+            .filter_map(|(from, id)| {
+                let from = canonical(&from)?;
+                let index = request_keys.iter().position(|key| {
+                    key.as_deref()
+                        .is_some_and(|key| rename_paths_equal(key, &from))
+                })?;
+                let requested = &paths[index];
+                report
+                    .completed_paths
+                    .contains(requested)
+                    .then(|| (requested.clone(), id))
+            })
+            .collect();
     }
     report
 }
@@ -323,16 +357,24 @@ pub(super) fn record_delete_verification(
     }
 }
 
+/// Permanently delete `paths`. `known_items` is how many items they hold in
+/// all, counting each path itself, when the listing already knows exactly.
 #[cfg(windows)]
-pub fn permanently_delete(paths: &[PathBuf]) -> OperationReport {
+pub fn permanently_delete_counted(paths: &[PathBuf], known_items: Option<u64>) -> OperationReport {
     if paths.iter().any(|path| crate::archives::is_member(path)) {
         return archive_refusal(paths);
+    }
+    if fast_delete::supports_native_delete(paths) {
+        return fast_delete::delete_natively(paths, known_items);
     }
     delete_paths_with_shell(paths, false)
 }
 
 #[cfg(not(windows))]
-pub fn permanently_delete(_paths: &[PathBuf]) -> OperationReport {
+pub fn permanently_delete_counted(
+    _paths: &[PathBuf],
+    _known_items: Option<u64>,
+) -> OperationReport {
     let mut report = OperationReport::default();
     report.operation_error =
         Some("Permanent deletion is currently available on Windows only".to_string());
@@ -427,5 +469,52 @@ pub(super) mod recycle_delete_report_tests {
         assert_eq!(report.retry_paths, vec![path]);
         assert!(report.failures[0].contains("could not verify Windows deletion"));
         assert!(report.failures[0].contains("access denied"));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod recycle_id_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// The Shell-reported ID must be the one restore (undo) looks for.
+    #[test]
+    #[ignore = "uses the real Recycle Bin; run with --ignored recycle_ids_restore --test-threads=1"]
+    fn recycle_ids_restore_through_undo() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = crate::test_support::TestPath::new(
+            std::env::temp_dir().join(format!("drift-recycle-id-{stamp}")),
+        );
+        std::fs::create_dir_all(root.join("folder")).unwrap();
+        std::fs::write(root.join("folder").join("inner.txt"), b"x").unwrap();
+        let file = root.join("file.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let paths = vec![file.clone(), root.join("folder")];
+
+        let report = delete_to_recycle_bin(&paths);
+
+        assert_eq!(report.completed, 2, "{:?}", report.failures);
+        assert_eq!(report.recycle_ids.len(), 2, "{:?}", report.recycle_ids);
+        let listed: Vec<_> = read_recycle_bin()
+            .unwrap()
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        for (path, id) in &report.recycle_ids {
+            assert!(paths.contains(path));
+            assert!(listed.contains(id), "{id:?} is not a listed Recycle Bin ID");
+        }
+        let ids: Vec<_> = report
+            .recycle_ids
+            .iter()
+            .map(|(_, id)| id.clone())
+            .collect();
+        let restored = restore_recycle_bin_items(&ids);
+        assert_eq!(restored.completed, 2, "{:?}", restored.failures);
+        assert!(file.exists());
+        assert!(root.join("folder").join("inner.txt").exists());
     }
 }

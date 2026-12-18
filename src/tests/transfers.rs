@@ -493,10 +493,8 @@ fn duplicate_retries_only_unfinished_sources_in_their_own_folders(cx: &mut TestA
             cx.notify();
         });
         window.render_frame(cx);
-        // A failed job stays in the pill; its row offers the retry.
-        window.click("operation-pill", cx);
-        window.render_frame(cx);
-        window.click("operation-retry-1", cx);
+        // A failed job opens its results, which offer the retry.
+        window.click("operation-retry", cx);
     })
     .unwrap();
     let result = cx.update(|cx| {
@@ -547,6 +545,70 @@ fn duplicate_retries_only_unfinished_sources_in_their_own_folders(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn a_failed_job_opens_its_results_and_show_finds_the_item(cx: &mut TestAppContext) {
+    let _config = isolated_config("failure-opens-results");
+    let root = fixture_dir("failure-opens-results");
+    let destination = root.join("destination");
+    std::fs::create_dir(&destination).unwrap();
+    let missing_source = root.join("missing.txt");
+    let (handle, view) = tab_test_window(cx, Box::new(fs::MockBackend::default()));
+    cx.update_window(handle, |_, _, cx| {
+        view.update(cx, |this, cx| {
+            this.panel_navigate_path(PanelId::from(0), &destination, cx);
+            this.queue_transfer(
+                vec![root.join("a.txt"), missing_source.clone()],
+                destination.clone(),
+                fs::TransferMode::Copy,
+                None,
+            );
+        });
+    })
+    .unwrap();
+    let result = cx.update(|cx| {
+        view.read(cx)
+            .operations_hub
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.operations_hub.tx.send(result).unwrap();
+            this.poll_backend();
+            // The failure opens its results by itself and counts as seen, so
+            // the pill does not report it again.
+            assert!(this.overlays.is(Overlay::OperationDetails));
+            assert_eq!(
+                this.operations_hub.jobs.pill(std::time::Instant::now()),
+                crate::operation_jobs::PillState::Hidden
+            );
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.find("operation-result-title").visible());
+        assert_eq!(
+            view.read(cx).operations_hub.jobs.jobs[0]
+                .result_summary()
+                .unwrap()
+                .title,
+            "1 item couldn't be copied"
+        );
+        assert!(window.find("operation-result-problem-0").visible());
+        assert!(window.find("operation-retry").visible());
+        // Show closes the dialog and goes to the item's folder.
+        window.click("operation-result-show-0", cx);
+        let app = view.read(cx);
+        assert!(!app.overlays.is(Overlay::OperationDetails));
+        assert_eq!(
+            app.panels[&PanelId::from(0)].current_path.as_deref(),
+            Some(&*root)
+        );
+    })
+    .unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui_kit::test]
 fn partial_copy_results_retry_only_unfinished_paths_and_preserve_completed_files(
     cx: &mut TestAppContext,
 ) {
@@ -582,8 +644,13 @@ fn partial_copy_results_retry_only_unfinished_paths_and_preserve_completed_files
     );
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |this, cx| {
+            // A failure never replaces a popup the user has open; the pill
+            // reports it instead.
+            this.open_overlay(Overlay::Options);
             this.operations_hub.tx.send(result).unwrap();
             this.poll_backend();
+            assert!(this.overlays.is(Overlay::Options));
+            this.close_overlay();
             let details = this.operations_hub.details.as_ref().unwrap();
             assert_eq!(
                 details.retry.as_ref().unwrap().paths,
@@ -591,7 +658,6 @@ fn partial_copy_results_retry_only_unfinished_paths_and_preserve_completed_files
             );
             assert!(details.text().contains("missing.txt"));
             assert!(!this.operations_hub.pending);
-            // A background failure must not open a dialog over the user's work.
             assert!(!this.overlays.is(Overlay::OperationDetails));
             cx.notify();
         });

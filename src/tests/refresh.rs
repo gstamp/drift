@@ -119,6 +119,7 @@ fn folder_row(dir: &Path, name: &str, bytes: Option<u64>) -> FileEntry {
             bytes,
             folders: 0,
             files: 1,
+            complete: true,
         });
         entry.view = EntryView {
             size: "42 KB".into(),

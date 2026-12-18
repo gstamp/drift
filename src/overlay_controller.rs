@@ -109,6 +109,8 @@ impl Drift {
         match overlay {
             Overlay::ContextMenu => self.context_menus.menu = None,
             Overlay::NamePrompt => self.rename.prompt = None,
+            Overlay::DeleteConfirm => self.discard_delete_confirm(),
+            Overlay::OperationDetails => self.operations_hub.report_copied = false,
             Overlay::LayoutSave => {
                 self.session.layout_save = layout_save::LayoutSaveState::default()
             }
@@ -121,7 +123,6 @@ impl Drift {
             | Overlay::Rename
             | Overlay::Options
             | Overlay::AppMenu
-            | Overlay::OperationDetails
             | Overlay::ZoomMenu(_)
             | Overlay::TabSwitcher(_)
             | Overlay::ClosedTabHistory(_)

@@ -503,6 +503,7 @@ impl Drift {
                         bytes: update.bytes,
                         folders: update.folders,
                         files: update.files,
+                        complete: update.complete,
                     });
                     if update.known {
                         let marker = if update.complete { "" } else { "≥ " };

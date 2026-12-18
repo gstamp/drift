@@ -234,6 +234,35 @@ pub(super) fn prepare_delete(paths: Vec<PathBuf>) -> Option<PreparedJob> {
     })
 }
 
+/// Permanently delete paths the user has already confirmed. `known_items`
+/// counts everything they hold when the listing already knows.
+pub(super) fn prepare_permanent_delete(
+    paths: Vec<PathBuf>,
+    known_items: Option<u64>,
+) -> Option<PreparedJob> {
+    if paths.is_empty() {
+        return None;
+    }
+    let title = format!(
+        "Permanently deleting {}",
+        operation_jobs::describe_items(&paths, "item")
+    );
+    let placement = match first_parent(&paths) {
+        Some(folder) => Placement::From(folder.to_path_buf()),
+        None => Placement::Detail(String::new()),
+    };
+    let key = operation_jobs::job_key(("permanent-delete", &paths));
+    let sources = paths.clone();
+    Some(PreparedJob {
+        title,
+        key: Some(key),
+        sources,
+        takes_sources: true,
+        placement,
+        work: Box::new(move || file_operations::permanently_delete(paths, known_items)),
+    })
+}
+
 /// Extract zip archives beside themselves, or into their own folders.
 pub(super) fn prepare_extract(
     archives: Vec<PathBuf>,

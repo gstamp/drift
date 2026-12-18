@@ -2,12 +2,28 @@
 
 use super::*;
 
+/// The filesystem path of a Shell item, such as a Recycle Bin item's `$R` file.
+#[cfg(windows)]
+pub(super) fn shell_item_path(
+    item: Option<&windows::Win32::UI::Shell::IShellItem>,
+) -> Option<PathBuf> {
+    let item = item?;
+    let display_name =
+        // SAFETY: GetDisplayName returns a NUL-terminated string allocated by the shell, read here as the call returns.
+        unsafe { item.GetDisplayName(windows::Win32::UI::Shell::SIGDN_FILESYSPATH) }.ok()?;
+    // SAFETY: display_name is the NUL-terminated PWSTR from GetDisplayName above, read while it is still valid.
+    let path = unsafe { display_name.to_string() }.ok()?;
+    Some(PathBuf::from(path))
+}
+
 /// Connects a Shell `IFileOperation` to the Drift job running on this thread:
 /// progress flows to the job, a cancel request stops the Shell at its next
 /// callback, and any prompt the Shell raises is owned by the Drift window.
 #[cfg(windows)]
 pub(super) mod shell_progress {
     use crate::operation_jobs::{self, ProgressHandle};
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
     use windows::core::{implement, HRESULT, PCWSTR};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Shell::{
@@ -28,21 +44,37 @@ pub(super) mod shell_progress {
     /// stopping it when the job is cancelled. The Drift window owns any
     /// prompt the Shell raises (conflicts, permissions, a file too large for
     /// the Recycle Bin), so it appears in front of Drift, not behind it.
-    pub(in crate::fs) fn perform(operation: &IFileOperation) -> windows::core::Result<()> {
-        let Some(progress) = operation_jobs::current() else {
+    /// Each item a delete moved to the Recycle Bin: its old path and the
+    /// path of its new Recycle Bin item.
+    pub(in crate::fs) type Recycled = Arc<Mutex<Vec<(PathBuf, PathBuf)>>>;
+
+    /// `recycled`, when given, collects where each recycled item went, so the
+    /// caller need not list the whole Recycle Bin to find them.
+    pub(in crate::fs) fn perform(
+        operation: &IFileOperation,
+        recycled: Option<&Recycled>,
+    ) -> windows::core::Result<()> {
+        let progress = operation_jobs::current();
+        if progress.is_none() && recycled.is_none() {
             // SAFETY: operation is a live COM reference borrowed from the caller, and PerformOperations takes no pointer arguments.
             return unsafe { operation.PerformOperations() };
-        };
-        let owner = progress.owner();
+        }
+        let owner = progress.as_ref().map_or(0, ProgressHandle::owner);
         if owner != 0 {
             // SAFETY: operation is live. The owner is a window handle value, and the call fails cleanly if it is not a valid window, so the result is ignored.
             let _ = unsafe { operation.SetOwnerWindow(HWND(owner as *mut _)) };
         }
-        progress.begin_batch();
-        let sink: IFileOperationProgressSink = JobProgressSink(progress.clone()).into();
+        if let Some(progress) = &progress {
+            progress.begin_batch();
+        }
+        let sink: IFileOperationProgressSink = JobProgressSink {
+            progress: progress.clone(),
+            recycled: recycled.cloned(),
+        }
+        .into();
         // SAFETY: operation is live. sink stays alive until Unadvise below, which the advised cookie requires.
         let cookie = unsafe { operation.Advise(&sink) }.ok();
-        if cookie.is_some() {
+        if let (Some(progress), Some(_)) = (&progress, cookie) {
             progress.mark_cancellable();
         }
         // SAFETY: operation is live, and the sink it reports to is advised for this call.
@@ -52,7 +84,7 @@ pub(super) mod shell_progress {
             let _ = unsafe { operation.Unadvise(cookie) };
             // After the last announced batch nothing honours a cancel
             // request; between batches the next one still does.
-            if progress.in_last_batch() {
+            if let Some(progress) = progress.filter(ProgressHandle::in_last_batch) {
                 progress.clear_cancellable();
             }
         }
@@ -60,11 +92,18 @@ pub(super) mod shell_progress {
     }
 
     #[implement(IFileOperationProgressSink)]
-    struct JobProgressSink(ProgressHandle);
+    struct JobProgressSink {
+        progress: Option<ProgressHandle>,
+        recycled: Option<Recycled>,
+    }
 
     impl JobProgressSink_Impl {
         fn check(&self) -> windows::core::Result<()> {
-            if self.0.cancel_requested() {
+            if self
+                .progress
+                .as_ref()
+                .is_some_and(ProgressHandle::cancel_requested)
+            {
                 Err(CANCELLED.into())
             } else {
                 Ok(())
@@ -144,10 +183,21 @@ pub(super) mod shell_progress {
         fn PostDeleteItem(
             &self,
             _: u32,
-            _: Option<&IShellItem>,
-            _: HRESULT,
-            _: Option<&IShellItem>,
+            item: Option<&IShellItem>,
+            result: HRESULT,
+            newly_created: Option<&IShellItem>,
         ) -> windows::core::Result<()> {
+            if let Some(recycled) = self.recycled.as_ref().filter(|_| result.is_ok()) {
+                if let (Some(from), Some(to)) = (
+                    super::shell_item_path(item),
+                    super::shell_item_path(newly_created),
+                ) {
+                    recycled
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .push((from, to));
+                }
+            }
             Ok(())
         }
         fn PreNewItem(
@@ -171,7 +221,9 @@ pub(super) mod shell_progress {
             Ok(())
         }
         fn UpdateProgress(&self, total: u32, so_far: u32) -> windows::core::Result<()> {
-            self.0.report(u64::from(so_far), u64::from(total));
+            if let Some(progress) = &self.progress {
+                progress.report(u64::from(so_far), u64::from(total));
+            }
             self.check()
         }
         fn ResetTimer(&self) -> windows::core::Result<()> {
@@ -222,16 +274,6 @@ pub(super) fn transfer_paths_with_shell(
         skipped: bool,
         cancelled: bool,
         failures: Vec<String>,
-    }
-
-    fn shell_item_path(item: Option<&IShellItem>) -> Option<PathBuf> {
-        let item = item?;
-        let display_name =
-            // SAFETY: GetDisplayName returns a NUL-terminated string allocated by the shell, read here as the call returns.
-            unsafe { item.GetDisplayName(windows::Win32::UI::Shell::SIGDN_FILESYSPATH) }.ok()?;
-        // SAFETY: display_name is the NUL-terminated PWSTR from GetDisplayName above, read while it is still valid.
-        let path = unsafe { display_name.to_string() }.ok()?;
-        Some(PathBuf::from(path))
     }
 
     fn record_result(
@@ -586,7 +628,7 @@ pub(super) fn transfer_paths_with_shell(
         }
     }
 
-    let performed = shell_progress::perform(&operation);
+    let performed = shell_progress::perform(&operation, None);
     let cancelled_by_hresult = performed.as_ref().err().is_some_and(|error| {
         error.code().0 == HRESULT_CANCELLED || error.code() == COPYENGINE_E_USER_CANCELLED
     });

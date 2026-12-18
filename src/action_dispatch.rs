@@ -287,21 +287,7 @@ impl Drift {
                 self.queue_delete(paths);
                 cx.notify();
             }
-            "file.permanent-delete" => {
-                if self.operations_hub.pending {
-                    self.chrome.status_message =
-                        Some("Wait for the current file operation to finish".into());
-                    cx.notify();
-                    return;
-                }
-                let paths = self
-                    .panel_selected_rows(active)
-                    .into_iter()
-                    .map(|(path, _)| path)
-                    .collect::<Vec<_>>();
-                self.queue_permanent_delete(paths, windows_tab_drag::handle(window));
-                cx.notify();
-            }
+            "file.permanent-delete" => self.ask_permanent_delete(window, cx),
             "operations.show" => {
                 self.open_operation_list();
                 cx.notify();
@@ -315,9 +301,7 @@ impl Drift {
                 }
                 match fs::recycle_bin_item_count() {
                     Some(0) => self.chrome.status_message = Some("Recycle Bin is empty".into()),
-                    Some(count) => {
-                        self.queue_empty_recycle_bin(count, windows_tab_drag::handle(window))
-                    }
+                    Some(count) => self.ask_empty_recycle_bin(count, window, cx),
                     None => {
                         self.chrome.status_message =
                             Some("Could not inspect the Recycle Bin".into())

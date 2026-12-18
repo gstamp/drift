@@ -49,6 +49,7 @@ mod navigation;
 mod operation_impact;
 pub(crate) use model::{FilterMode, FolderOrder, GroupBy, SortKey, ViewMode};
 mod crash_log;
+mod delete_confirm;
 #[cfg(test)]
 mod error_messages_tests;
 mod operation_jobs;
@@ -984,6 +985,9 @@ struct FolderTotals {
     bytes: u64,
     folders: u64,
     files: u64,
+    /// False when part of the folder could not be read, so the counts are a
+    /// lower bound (shown with "≥").
+    complete: bool,
 }
 
 /// Display strings for one row. They are formatted once when the row is built
@@ -1337,36 +1341,6 @@ fn enable_verification_instance() -> Option<config::ConfigStore> {
     };
     shell_integration::skip_integration();
     store
-}
-
-fn confirm_permanent_delete(title: &str, detail: &str, owner: usize) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES};
-        let title = std::ffi::OsStr::new(title)
-            .encode_wide()
-            .chain(Some(0))
-            .collect::<Vec<_>>();
-        let detail = std::ffi::OsStr::new(detail)
-            .encode_wide()
-            .chain(Some(0))
-            .collect::<Vec<_>>();
-        // SAFETY: title and detail are NUL-terminated UTF-16 buffers that live until MessageBoxW returns. owner is a window handle or null, which the API accepts.
-        unsafe {
-            MessageBoxW(
-                owner as _,
-                detail.as_ptr(),
-                title.as_ptr(),
-                operation_recovery::permanent_delete_confirmation_flags(),
-            ) == IDYES
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (title, detail, owner);
-        false
-    }
 }
 
 fn confirm_destructive_action(title: &str, detail: &str, owner: usize) -> bool {

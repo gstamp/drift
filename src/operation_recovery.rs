@@ -118,65 +118,117 @@ impl OperationDetails {
             .collect::<Vec<_>>()
             .join("\n")
     }
-}
 
-pub(crate) fn permanent_delete_title(paths: &[PathBuf]) -> String {
-    if paths.len() == 1 {
-        let is_dir = std::fs::symlink_metadata(&paths[0]).is_ok_and(|metadata| metadata.is_dir());
-        if is_dir {
-            "Delete Folder".into()
-        } else {
-            "Delete File".into()
+    /// The lines as the results dialog shows them: one problem per failure
+    /// line, then each titled list ("Not completed:" and the like).
+    pub(crate) fn sections(&self) -> (Vec<Problem>, Vec<(String, Vec<String>)>) {
+        let mut problems = Vec::new();
+        let mut lists: Vec<(String, Vec<String>)> = Vec::new();
+        for line in &self.lines {
+            if let Some(title) = line.strip_suffix(':').filter(|title| !title.contains(": ")) {
+                lists.push((title.to_string(), Vec::new()));
+            } else if let Some((_, entries)) = lists.last_mut() {
+                entries.push(line.clone());
+            } else {
+                problems.push(Problem::parse(line));
+            }
         }
-    } else {
-        "Delete Multiple Items".into()
+        (problems, lists)
     }
 }
 
-pub(crate) fn permanent_delete_detail(paths: &[PathBuf]) -> String {
-    if paths.len() == 1 {
-        single_item_delete_detail(&paths[0])
-    } else {
-        format!(
-            "Are you sure you want to permanently delete these {} items?",
-            paths.len()
+/// One failure, split into the item it is about and a plain reason.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Problem {
+    /// The item the failure names, when the line starts with a path.
+    pub path: Option<PathBuf>,
+    pub name: String,
+    pub folder: Option<String>,
+    pub reason: String,
+}
+
+impl Problem {
+    /// Reads "C:\dir\item: reason" and the forms that put words before the
+    /// path, such as "Could not open C:\dir\item: reason". When a line names
+    /// several paths, the last one before a reason wins, so a delete that
+    /// failed inside a folder ("C:\dir: could not delete C:\dir\locked.log:
+    /// reason") names the file that stopped it, not the folder asked for.
+    pub(crate) fn parse(line: &str) -> Self {
+        let found = line
+            .match_indices(": ")
+            .filter_map(|(at, _)| {
+                let head = &line[..at];
+                let item = &head[last_path_start(head)?..];
+                (!item.contains(": ")).then(|| (item, &line[at + 2..]))
+            })
+            .last();
+        let Some((item, reason)) = found else {
+            return Self {
+                path: None,
+                name: String::new(),
+                folder: None,
+                reason: plain_reason(line),
+            };
+        };
+        let path = PathBuf::from(item);
+        Self {
+            name: path.file_name().map_or_else(
+                || item.to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            ),
+            folder: path
+                .parent()
+                .filter(|parent| parent.file_name().is_some() || parent.parent().is_none())
+                .map(|parent| parent.display().to_string()),
+            reason: plain_reason(reason),
+            path: Some(path),
+        }
+    }
+}
+
+/// Where the last absolute path in `text` starts: a drive ("C:\") or a
+/// share ("\\server"), at the start or after a space.
+fn last_path_start(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    (0..bytes.len()).rev().find(|&at| {
+        let starts_word = at == 0 || bytes[at - 1] == b' ';
+        let drive = bytes[at].is_ascii_alphabetic()
+            && bytes.get(at + 1) == Some(&b':')
+            && bytes.get(at + 2) == Some(&b'\\');
+        let share = bytes[at] == b'\\' && bytes.get(at + 1) == Some(&b'\\');
+        starts_word && (drive || share)
+    })
+}
+
+/// "The process cannot access the file because it is being used by another
+/// process. (os error 32)" -> "Another app is using this file". Other errors
+/// lose only the error number, which the copied report keeps. The Shell
+/// reports the same codes as HRESULTs, "(0x80070020)".
+fn plain_reason(reason: &str) -> String {
+    let (text, code) = if let Some((text, code)) = reason.rsplit_once(" (os error ") {
+        (text, code.trim_end_matches(')').parse::<u32>().ok())
+    } else if let Some((text, code)) = reason.rsplit_once(" (0x") {
+        let hresult = u32::from_str_radix(code.trim_end_matches(')'), 16).ok();
+        // FACILITY_WIN32 carries a Windows error code in its low word.
+        (
+            text,
+            hresult
+                .filter(|hresult| hresult >> 16 == 0x8007)
+                .map(|hresult| hresult & 0xffff),
         )
+    } else {
+        (reason, None)
+    };
+    let text = match code {
+        Some(32) => "Another app is using this file",
+        Some(33) => "Another app has locked part of this file",
+        _ => text.trim().trim_end_matches('.'),
+    };
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
     }
-}
-
-fn single_item_delete_detail(path: &PathBuf) -> String {
-    let name = path.file_name().map_or_else(
-        || path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() => {
-            let created = metadata.created().ok().map_or_else(
-                || "unknown".into(),
-                |time| crate::fs::format_modified(time).0,
-            );
-            format!(
-                "Are you sure you want to permanently delete this folder?\n\n{name}\nDate created: {created}"
-            )
-        }
-        Ok(metadata) => {
-            let modified = metadata.modified().ok().map_or_else(
-                || "unknown".into(),
-                |time| crate::fs::format_modified(time).0,
-            );
-            format!(
-                "Are you sure you want to permanently delete this file?\n\n{name}\nSize: {} bytes\nDate modified: {modified}",
-                metadata.len()
-            )
-        }
-        Err(_) => format!("Are you sure you want to permanently delete this file?\n\n{name}"),
-    }
-}
-
-#[cfg(windows)]
-pub(crate) fn permanent_delete_confirmation_flags() -> u32 {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_YESNO};
-    MB_YESNO | MB_ICONWARNING
 }
 
 #[cfg(windows)]
@@ -189,47 +241,61 @@ pub(crate) fn confirmation_flags() -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{OperationDetails, Problem};
+    use std::path::PathBuf;
+
     #[test]
-    fn permanent_confirmation_uses_expected_title_wording_and_yes_default() {
-        let dir = crate::test_support::TestPath::new(
-            std::env::temp_dir().join("drift-permanent-dialog-test"),
+    fn a_locked_file_inside_a_deleted_folder_is_the_problem_shown() {
+        let problem = Problem::parse(
+            r"C:\work\small: could not delete C:\work\small\held.log: The process cannot access the file because it is being used by another process. (os error 32)",
         );
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("dialog-fixture.txt");
-        std::fs::write(&file, "fixture").unwrap();
-        let folder = dir.join("fixture folder");
-        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(problem.path, Some(PathBuf::from(r"C:\work\small\held.log")));
+        assert_eq!(problem.name, "held.log");
+        assert_eq!(problem.folder.as_deref(), Some(r"C:\work\small"));
+        assert_eq!(problem.reason, "Another app is using this file");
+    }
 
+    #[test]
+    fn other_reasons_read_as_sentences_without_the_error_number() {
+        let problem = Problem::parse(r"C:\work\a.txt: Access is denied. (os error 5)");
+        assert_eq!(problem.name, "a.txt");
+        assert_eq!(problem.reason, "Access is denied");
+        let unavailable =
+            Problem::parse(r"\\server\share\b.txt: item was unavailable before deletion");
+        assert_eq!(unavailable.name, "b.txt");
+        assert_eq!(unavailable.reason, "Item was unavailable before deletion");
+        let shell = Problem::parse(
+            r"Could not open C:\work\Glen Files\c.txt: The system cannot find the file specified. (0x80070002)",
+        );
+        assert_eq!(shell.path, Some(PathBuf::from(r"C:\work\Glen Files\c.txt")));
+        assert_eq!(shell.reason, "The system cannot find the file specified");
+        let shell_locked = Problem::parse(r"C:\work\d.txt: Windows shell copy failed (0x80070020)");
+        assert_eq!(shell_locked.reason, "Another app is using this file");
+        let general = Problem::parse("Windows reported an error");
+        assert_eq!(general.path, None);
+        assert_eq!(general.reason, "Windows reported an error");
+    }
+
+    #[test]
+    fn titled_lists_follow_the_problems() {
+        let details = OperationDetails {
+            summary: String::new(),
+            lines: vec![
+                r"C:\a: Access is denied. (os error 5)".into(),
+                "Not completed:".into(),
+                r"C:\a".into(),
+                r"C:\b".into(),
+            ],
+            retry: None,
+        };
+        let (problems, lists) = details.sections();
+        assert_eq!(problems.len(), 1);
         assert_eq!(
-            permanent_delete_title(std::slice::from_ref(&file)),
-            "Delete File"
+            lists,
+            vec![(
+                "Not completed".to_string(),
+                vec![r"C:\a".into(), r"C:\b".into()]
+            )]
         );
-        let file_detail = permanent_delete_detail(std::slice::from_ref(&file));
-        assert!(file_detail.contains("Are you sure you want to permanently delete this file?"));
-        assert!(file_detail.contains("dialog-fixture.txt"));
-        assert!(file_detail.contains("Size:"));
-        assert!(file_detail.contains("Date modified:"));
-
-        assert_eq!(
-            permanent_delete_title(std::slice::from_ref(&folder)),
-            "Delete Folder"
-        );
-        let folder_detail = permanent_delete_detail(std::slice::from_ref(&folder));
-        assert!(folder_detail.contains("Are you sure you want to permanently delete this folder?"));
-        assert!(folder_detail.contains("fixture folder"));
-        assert!(folder_detail.contains("Date created:"));
-
-        let both = vec![file.clone(), folder.clone()];
-        assert_eq!(permanent_delete_title(&both), "Delete Multiple Items");
-        let multi_detail = permanent_delete_detail(&both);
-        assert!(multi_detail.contains("Are you sure you want to permanently delete these 2 items?"));
-
-        #[cfg(windows)]
-        {
-            use windows_sys::Win32::UI::WindowsAndMessaging::{MB_DEFBUTTON1, MB_YESNO};
-            assert_eq!(permanent_delete_confirmation_flags() & 0xf, MB_YESNO);
-            assert_eq!(permanent_delete_confirmation_flags() & 0xf00, MB_DEFBUTTON1);
-        }
     }
 }
