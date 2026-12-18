@@ -88,6 +88,7 @@ mod server_ui;
 mod services;
 mod settings_controller;
 mod setup;
+mod setup_controller;
 mod shell_action_controller;
 mod shell_icon_ui;
 mod shell_icons;

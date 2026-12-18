@@ -17,6 +17,7 @@ mod preview_ui;
 mod prompt_ui;
 mod search_overlay_ui;
 mod server_ui;
+mod setup_ui;
 mod sidebar_ui;
 mod tab_render;
 mod title_bar;
@@ -390,6 +391,7 @@ impl Render for Drift {
         let server_menu = self.server_menu_el(window, cx);
         let operation_result = self.operation_result_popup(window, cx);
         let delete_confirm = self.delete_confirm_popup(window, cx);
+        let setup_dialog = self.setup_dialog_el(window, cx);
         if self.chrome.window_handle == 0 {
             self.chrome.window_handle = windows_tab_drag::handle(window);
         }
@@ -778,6 +780,19 @@ impl Render for Drift {
                     window.focus(&this.chrome.focus_handle, cx);
                     cx.stop_propagation();
                     cx.notify();
+                    return;
+                }
+
+                // The setup dialog takes every key too: Escape cancels and Enter applies.
+                if this.overlays.is(Overlay::Setup) {
+                    if !e.is_held && !e.keystroke.modifiers.modified() {
+                        match key {
+                            "escape" => this.cancel_setup(window, cx),
+                            "enter" => this.submit_setup(cx),
+                            _ => {}
+                        }
+                    }
+                    cx.stop_propagation();
                     return;
                 }
 
@@ -1811,6 +1826,7 @@ impl Render for Drift {
             .when_some(operation_list, |element, list| element.child(list))
             .when_some(operation_result, |element, popup| element.child(popup))
             .when_some(delete_confirm, |element, popup| element.child(popup))
+            .when_some(setup_dialog, |element, popup| element.child(popup))
             .when_some(self.sidebar_group_popup(window, cx), |el, popup| {
                 el.child(popup)
             })

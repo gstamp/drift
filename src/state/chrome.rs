@@ -13,6 +13,11 @@ pub(crate) struct Chrome {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) status_message: Option<String>,
     pub(crate) taskbar: TaskbarProgress,
+    /// The Drift Setup dialog's state while it is open.
+    pub(crate) setup: Option<crate::setup::SetupDraft>,
+    /// True while Drift Setup applies changes in the background, so a second
+    /// Apply cannot start another run.
+    pub(crate) setup_running: bool,
 }
 
 impl Chrome {
@@ -28,6 +33,8 @@ impl Chrome {
             focus_handle,
             status_message,
             taskbar: TaskbarProgress::default(),
+            setup: None,
+            setup_running: false,
         }
     }
 }

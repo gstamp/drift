@@ -41,6 +41,8 @@ pub(crate) enum Overlay {
     Options,
     AppMenu,
     OperationDetails,
+    /// The Drift Setup dialog. Its state lives on `Chrome::setup`.
+    Setup,
     /// The confirmation before a permanent delete or emptying the Recycle
     /// Bin. Its data lives on `OperationsHub::confirm`.
     DeleteConfirm,

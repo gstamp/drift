@@ -410,33 +410,7 @@ impl Drift {
                 });
                 cx.notify();
             }
-            "setup.open" => {
-                let previous_context_menu = self.settings.windows_shell.context_menu;
-                self.chrome.status_message =
-                    match setup::run(previous_context_menu, &mut setup::WindowsPrompt) {
-                        Ok(Some(result)) => {
-                            self.settings.windows_shell.context_menu = result.context_menu_enabled;
-                            self.save_settings();
-                            Some(
-                                if result.installed {
-                                    "Drift setup completed"
-                                } else {
-                                    "Drift integrations removed"
-                                }
-                                .into(),
-                            )
-                        }
-                        Ok(None) => Some("Drift setup canceled".into()),
-                        Err(error) => {
-                            if let Some(context_menu_enabled) = error.context_menu_enabled {
-                                self.settings.windows_shell.context_menu = context_menu_enabled;
-                                self.save_settings();
-                            }
-                            Some(format!("Drift setup failed: {}", error.message))
-                        }
-                    };
-                cx.notify();
-            }
+            "setup.open" => self.open_setup_dialog(cx),
             "file.terminal" => {
                 let path = self
                     .panel_selected_rows(active)

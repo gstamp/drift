@@ -110,6 +110,7 @@ impl Drift {
             Overlay::ContextMenu => self.context_menus.menu = None,
             Overlay::NamePrompt => self.rename.prompt = None,
             Overlay::DeleteConfirm => self.discard_delete_confirm(),
+            Overlay::Setup => self.chrome.setup = None,
             Overlay::OperationDetails => self.operations_hub.report_copied = false,
             Overlay::LayoutSave => {
                 self.session.layout_save = layout_save::LayoutSaveState::default()
