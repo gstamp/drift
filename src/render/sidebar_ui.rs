@@ -1,3 +1,4 @@
+use super::panel_layout::bounds_tracker;
 use super::*;
 
 impl Drift {
@@ -528,6 +529,10 @@ impl Drift {
         side.push(
             div()
                 .id("hdr-bm")
+                .relative()
+                .child(bounds_tracker(
+                    self.layout_cache.sidebar_bookmarks_bounds.clone(),
+                ))
                 .on_mouse_up(
                     MouseButton::Right,
                     cx.listener(|this, event: &MouseUpEvent, window, cx| {
@@ -583,9 +588,30 @@ impl Drift {
                     row_padding,
                     self.palette,
                 );
+                // Only the bookmark just added animates in, and only once.
+                let entrance = self
+                    .chrome
+                    .bookmark_motion
+                    .as_ref()
+                    .filter(|motion| {
+                        motion.added
+                            && recent_locations::same_bookmark_path(
+                                path,
+                                &motion.path.to_string_lossy(),
+                            )
+                    })
+                    .map(|motion| motion.row_entrance());
                 side.push(
                     div()
                         .id(SharedString::from(format!("wrap-bm-{index}")))
+                        .when_some(entrance, |el, (opacity, offset)| {
+                            el.relative()
+                                .left(px(offset))
+                                .opacity(opacity)
+                                .child(bounds_tracker(
+                                    self.layout_cache.sidebar_new_bookmark_bounds.clone(),
+                                ))
+                        })
                         .when(true, |el| self.location_tip(el, path))
                         .cursor_pointer()
                         .on_mouse_up(MouseButton::Middle, {

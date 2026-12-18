@@ -1,6 +1,7 @@
 //! Sub-states of `Drift`. Each one groups a cluster of fields that the window
 //! reads and writes together (architecture.md section 6, P2.1).
 
+pub(crate) mod bookmark_motion;
 pub(crate) mod chrome;
 pub(crate) mod context_menus;
 pub(crate) mod gestures;

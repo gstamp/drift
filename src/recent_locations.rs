@@ -1,4 +1,5 @@
 use super::*;
+use crate::state::bookmark_motion::BookmarkMotion;
 
 impl Drift {
     pub(super) fn remember_network_share(&mut self, path: &Path) {
@@ -141,11 +142,40 @@ impl Drift {
         {
             self.settings.bookmarks.remove(idx);
             self.chrome.status_message = Some(format!("Removed bookmark \"{label}\""));
+            self.record_bookmark_motion(path, false);
         } else {
             self.settings.bookmarks.push(key.into_owned());
             self.chrome.status_message = Some(format!("Bookmarked \"{label}\""));
+            self.record_bookmark_motion(path, true);
         }
         self.save_settings();
+    }
+
+    /// Starts the add or remove animation. Every way of toggling a bookmark
+    /// comes through `toggle_bookmark`, so they all animate alike.
+    fn record_bookmark_motion(&mut self, path: &Path, added: bool) {
+        self.chrome.bookmark_toggles += 1;
+        // Last frame's row bounds belong to an earlier bookmark.
+        self.layout_cache.sidebar_new_bookmark_bounds.set(None);
+        self.chrome.bookmark_motion = Some(BookmarkMotion::new(
+            path.to_path_buf(),
+            added,
+            self.chrome.bookmark_toggles,
+            std::time::Instant::now(),
+        ));
+    }
+
+    /// Advances the bookmark animation to `now` and drops it once it has
+    /// finished or motion is off. True while another frame is needed.
+    pub(super) fn tick_bookmark_motion(&mut self, now: std::time::Instant, reduce: bool) -> bool {
+        let Some(motion) = self.chrome.bookmark_motion.as_mut() else {
+            return false;
+        };
+        if !reduce && motion.sample(now) {
+            return true;
+        }
+        self.chrome.bookmark_motion = None;
+        false
     }
 }
 

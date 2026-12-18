@@ -180,3 +180,120 @@ fn bookmark_entries_in_context_menus_follow_the_bookmark_state(cx: &mut TestAppC
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn address_bookmark_button_toggles_the_current_folder(cx: &mut TestAppContext) {
+    let _config = isolated_config("bookmark-button");
+    let dir = fixture_dir("bookmark-button");
+    let rows = fs::RealBackend::new().read_dir(&dir, crate::fs::ListingOptions::default());
+    let (window, view) = tab_test_window(cx, Box::new(fs::MockBackend::seeded(&dir, rows)));
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.panel_navigate_path(PanelId::from(0), &dir, cx);
+        });
+        window.render_frame(cx);
+        let button = window.find("p0-bookmark");
+        // The button ends the address field, after the path and filter.
+        let address = window.find("p0-address").bounds();
+        assert!(button.bounds().right() <= address.right());
+        assert!(button.bounds().left() > address.left() + address.size.width / 2.0);
+
+        window.click("p0-bookmark", cx);
+        assert!(view.read(cx).is_bookmarked(&dir));
+        assert!(view.read(cx).panels[&PanelId::from(0)]
+            .current_path
+            .is_some());
+        window.render_frame(cx);
+        window.click("p0-bookmark", cx);
+        assert!(!view.read(cx).is_bookmarked(&dir));
+        assert!(view.read(cx).settings.bookmarks.is_empty());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn address_bookmark_button_is_absent_on_this_pc(cx: &mut TestAppContext) {
+    let _config = isolated_config("bookmark-button-pc");
+    let dir = fixture_dir("bookmark-button-pc");
+    let rows = fs::RealBackend::new().read_dir(&dir, crate::fs::ListingOptions::default());
+    let (window, view) = tab_test_window(cx, Box::new(fs::MockBackend::seeded(&dir, rows)));
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.panel_navigate_path(PanelId::from(0), &dir, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("p0-bookmark").is_some());
+        view.update(cx, |this, cx| {
+            this.panel_navigate(PanelId::from(0), "This PC", cx);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("p0-bookmark").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn adding_a_bookmark_records_an_animation_that_expires(cx: &mut TestAppContext) {
+    let _config = isolated_config("bookmark-motion");
+    let dir = fixture_dir("bookmark-motion");
+    let rows = fs::RealBackend::new().read_dir(&dir, crate::fs::ListingOptions::default());
+    let (window, view) = tab_test_window(cx, Box::new(fs::MockBackend::seeded(&dir, rows)));
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.panel_navigate_path(PanelId::from(0), &dir, cx);
+            assert!(this.chrome.bookmark_motion.is_none());
+
+            // Any route into `toggle_bookmark` records the animation.
+            this.run_action("bookmark.toggle", window, cx);
+            let motion = this.chrome.bookmark_motion.as_ref().unwrap();
+            assert!(motion.added);
+            assert_eq!(motion.path.to_string_lossy(), dir.to_string_lossy());
+            assert_eq!(motion.toggle, 1);
+            let started = motion.started;
+
+            let halfway = started + std::time::Duration::from_millis(200);
+            assert!(this.tick_bookmark_motion(halfway, false));
+            assert!(this.chrome.bookmark_motion.is_some());
+            let done = started + std::time::Duration::from_millis(450);
+            assert!(!this.tick_bookmark_motion(done, false));
+            assert!(this.chrome.bookmark_motion.is_none());
+
+            // Removing replaces it with a shorter one, with a new identity.
+            this.run_action("bookmark.toggle", window, cx);
+            let motion = this.chrome.bookmark_motion.as_ref().unwrap();
+            assert!(!motion.added);
+            assert_eq!(motion.toggle, 2);
+
+            // With motion off nothing is left running.
+            this.run_action("bookmark.toggle", window, cx);
+            assert!(!this.tick_bookmark_motion(std::time::Instant::now(), true));
+            assert!(this.chrome.bookmark_motion.is_none());
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn bookmark_animation_renders_and_then_leaves_no_overlay(cx: &mut TestAppContext) {
+    let _config = isolated_config("bookmark-motion-render");
+    let dir = fixture_dir("bookmark-motion-render");
+    let rows = fs::RealBackend::new().read_dir(&dir, crate::fs::ListingOptions::default());
+    let (window, view) = tab_test_window(cx, Box::new(fs::MockBackend::seeded(&dir, rows)));
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.panel_navigate_path(PanelId::from(0), &dir, cx);
+        });
+        window.render_frame(cx);
+        window.click("p0-bookmark", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        // The new sidebar row has been measured, so the icon can fly to it.
+        assert!(view.read(cx).bookmark_flight().is_some());
+        view.update(cx, |this, _| {
+            let started = this.chrome.bookmark_motion.as_ref().unwrap().started;
+            this.tick_bookmark_motion(started + std::time::Duration::from_secs(1), false);
+            assert!(this.bookmark_flight().is_none());
+        });
+    })
+    .unwrap();
+}

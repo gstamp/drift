@@ -1,3 +1,4 @@
+mod bookmark_ui;
 mod command_ui;
 mod content_zoom;
 mod delete_confirm_ui;
@@ -302,6 +303,9 @@ impl Render for Drift {
         }
         if self.overlays.is(Overlay::Search) {
             self.ensure_search_indexed();
+        }
+        if self.tick_bookmark_motion(std::time::Instant::now(), cx.reduce_motion()) {
+            window.request_animation_frame();
         }
         let focus_handle = self.chrome.focus_handle.clone();
         let side = self.sidebar_els(cx);
@@ -1830,6 +1834,7 @@ impl Render for Drift {
             .when_some(self.sidebar_group_popup(window, cx), |el, popup| {
                 el.child(popup)
             })
+            .when_some(self.bookmark_flight(), |el, flight| el.child(flight))
             .when(self.rename.inline.is_none(), |element| {
                 element.child(self.chrome.tooltip_layer.clone())
             })

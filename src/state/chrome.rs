@@ -18,6 +18,10 @@ pub(crate) struct Chrome {
     /// True while Drift Setup applies changes in the background, so a second
     /// Apply cannot start another run.
     pub(crate) setup_running: bool,
+    /// The bookmark add or remove animation in flight, if any.
+    pub(crate) bookmark_motion: Option<super::bookmark_motion::BookmarkMotion>,
+    /// How many bookmark toggles have been recorded, identifying each animation.
+    pub(crate) bookmark_toggles: u64,
 }
 
 impl Chrome {
@@ -35,6 +39,8 @@ impl Chrome {
             taskbar: TaskbarProgress::default(),
             setup: None,
             setup_running: false,
+            bookmark_motion: None,
+            bookmark_toggles: 0,
         }
     }
 }

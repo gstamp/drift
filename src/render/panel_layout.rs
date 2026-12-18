@@ -551,6 +551,7 @@ impl Drift {
             measures.address_bounds.clone(),
             measures.address_path_bounds.clone(),
         );
+        let bookmark_button = self.bookmark_button(id, measures.bookmark_button_bounds.clone(), cx);
         let filter_mode_open = self
             .panels
             .get(&id)
@@ -752,23 +753,6 @@ impl Drift {
                                             }))
                                             .child(Icon::new(IconName::Lock).small()),
                                     )
-                                    .child({
-                                        let bookmarked = self.panels.get(&id).and_then(|p| p.current_path.as_ref())
-                                            .is_some_and(|path| self.is_bookmarked(path));
-                                        address_button(SharedString::from(format!("p{id}-bookmark")), self.palette)
-                                            .when(true, |el| {
-                                                self.info_tip(el, vec![if bookmarked { "This path is bookmarked." } else { "This path is not bookmarked." }.into()],
-                                                    vec![("Toggle Folder Bookmark".into(), Vec::new())], true)
-                                            })
-                                            .text_color(if bookmarked { accent(self.palette) } else { text_faint(self.palette) })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(path) = this.panels.get(&id).and_then(|p| p.current_path.clone()) {
-                                                    this.toggle_bookmark(&path);
-                                                    cx.notify();
-                                                }
-                                            }))
-                                            .child(Icon::new(IconName::Bookmark).small())
-                                    })
                                     .child(
                                         address_button(SharedString::from(format!("p{id}-eyebtn")), self.palette)
                                             .when(true, |el| self.control_tip(el, "Toggle Inspector", "preview.toggle"))
@@ -815,7 +799,8 @@ impl Drift {
                                     .relative()
                                     .child(bounds_tracker(address_path_bounds)),
                             )
-                            .child(self.leaf_filter_field(id, window, cx)),
+                            .child(self.leaf_filter_field(id, window, cx))
+                            .when_some(bookmark_button, |element, button| element.child(button)),
                     )
                     .child(
                         div()
@@ -983,7 +968,7 @@ fn nav_button(id: SharedString, palette: config::Resolved) -> Stateful<Div> {
 }
 
 /// A small icon button inside the address field.
-fn address_button(id: SharedString, palette: config::Resolved) -> Stateful<Div> {
+pub(super) fn address_button(id: SharedString, palette: config::Resolved) -> Stateful<Div> {
     div()
         .id(id)
         .size(px(24.0))
@@ -998,7 +983,7 @@ fn address_button(id: SharedString, palette: config::Resolved) -> Stateful<Div> 
 
 /// Records an element's window bounds each frame. Add it as a child of a
 /// `relative()` element.
-fn bounds_tracker(cell: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>) -> AnyElement {
+pub(super) fn bounds_tracker(cell: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>) -> AnyElement {
     canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| ())
         .absolute()
         .inset_0()

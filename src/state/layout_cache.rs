@@ -20,11 +20,17 @@ pub(crate) struct PanelMeasures {
     pub(crate) breadcrumb_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// Where the folder dropdown opens, as (x, y).
     pub(crate) breadcrumb_dropdown_anchor: Rc<Cell<(f32, f32)>>,
+    /// Window bounds of the address field's bookmark button.
+    pub(crate) bookmark_button_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 #[derive(Default)]
 pub(crate) struct LayoutCache {
     panels: RefCell<HashMap<PanelId, PanelMeasures>>,
+    /// Window bounds of the sidebar's Bookmarks header.
+    pub(crate) sidebar_bookmarks_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Window bounds of the sidebar row of the bookmark just added.
+    pub(crate) sidebar_new_bookmark_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl LayoutCache {
