@@ -110,8 +110,7 @@ impl Drift {
                     }
                     self.datasets
                         .insert("This PC".into(), self.this_pc_entries());
-                    let this_pc_changed =
-                        this_pc_before.as_ref() != self.datasets.get("This PC");
+                    let this_pc_changed = this_pc_before.as_ref() != self.datasets.get("This PC");
                     if disconnected_current {
                         self.chrome.status_message = Some(
                             "A portable device disconnected. Use Back or Up to leave its location."
