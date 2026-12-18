@@ -131,7 +131,6 @@ try {
         'src/portable_transfer.rs' = 1
         'src/portable_ui.rs' = 1
         'src/preview.rs' = 1
-        'src/setup.rs' = 1
         'src/shell_icons.rs' = 11
         'src/shell_integration.rs' = 3
         'src/shell_previews.rs' = 6
