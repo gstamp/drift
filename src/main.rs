@@ -980,7 +980,7 @@ pub(crate) enum DirectoryStamp {
     Unavailable(std::io::ErrorKind),
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct FolderTotals {
     bytes: u64,
     folders: u64,
@@ -992,7 +992,7 @@ struct FolderTotals {
 
 /// Display strings for one row. They are formatted once when the row is built
 /// and only read while painting, sorting and filtering.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct EntryView {
     name: SharedString,
     kind: SharedString,
@@ -1013,7 +1013,7 @@ struct EntryView {
 }
 
 /// One row of a panel: the view strings plus the raw values they were made from.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct FileEntry {
     view: EntryView,
     /// An explicit target for virtual rows such as discovered network shares.

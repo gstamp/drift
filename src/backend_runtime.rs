@@ -65,6 +65,9 @@ impl Drift {
                 portable_devices::PortableUpdate::Devices(Ok(devices)) => {
                     let connected: HashSet<&str> =
                         devices.iter().map(|device| device.id.as_str()).collect();
+                    // Discovery runs every few seconds. Only a real change to
+                    // what the window shows should trigger a redraw.
+                    let this_pc_before = self.datasets.get("This PC").cloned();
                     self.previews.cache.retain(|key, _| {
                         key.source
                             .portable_device_id()
@@ -101,11 +104,13 @@ impl Drift {
                             },
                         )
                     });
+                    let stale_removed = !stale_keys.is_empty();
                     for key in stale_keys {
                         self.datasets.remove(&key);
                     }
                     self.datasets
                         .insert("This PC".into(), self.this_pc_entries());
+                    let this_pc_changed = this_pc_before.as_ref() != self.datasets.get("This PC");
                     if disconnected_current {
                         self.chrome.status_message = Some(
                             "A portable device disconnected. Use Back or Up to leave its location."
@@ -134,7 +139,7 @@ impl Drift {
                             }
                         }
                     }
-                    changed = true;
+                    changed |= stale_removed || disconnected_current || this_pc_changed;
                 }
                 portable_devices::PortableUpdate::Devices(Err(error)) => {
                     self.chrome.status_message = Some(format!(
