@@ -1727,7 +1727,10 @@ fn side_row_editing(
         .mx_1()
         .ml(px(SIDEBAR_CHILD_INDENT))
         .rounded_md()
-        .bg(bg_hover(palette))
+        // A field look, so the row reads as being edited rather than selected.
+        .bg(bg_main(palette))
+        .border_1()
+        .border_color(accent(palette))
         .text_color(text_main(palette))
         .text_sm()
         .child(
