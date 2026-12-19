@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/gstamp/drift/compare/v0.2.0...v0.3.0) - 2026-12-18
+
+### Added
+
+- drag folders onto Bookmarks, reorder bookmarks by dragging, and rename them
+- add a bookmark context menu with undo and an empty-state hint
+- move the bookmark toggle to the end of the address bar and animate it
+- rename pins to bookmarks and add Ctrl+D to bookmark the current folder
+- show Drift Setup as one checkbox dialog
+- close tabs on middle-click
+- fast native permanent delete with in-app confirm and results dialogs
+
+### Fixed
+
+- handle bookmarks whose folders were deleted
+- show the bookmark rename row as an outlined field
+- tighten bookmark edge cases found in review
+- force-close a running Drift during install
+- stop idle redraws from portable device discovery
+- count the files inside folders in delete results
+
+### Other
+
+- drop the stale src/setup.rs unsafe allowlist entry
+- rustfmt the portable discovery redraw check
+
 ## [0.2.0](https://github.com/gstamp/drift/compare/v0.1.0...v0.2.0) - 2026-12-18
 
 ### Added
