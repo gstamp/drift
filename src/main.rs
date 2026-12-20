@@ -114,6 +114,7 @@ mod tooltip;
 mod virtual_rows;
 mod webdav;
 mod window_chrome;
+mod window_raise;
 mod windows_tab_drag;
 mod worker;
 mod zip_create;
@@ -2184,6 +2185,9 @@ fn main() {
         .with_assets(app_assets::DriftAssets)
         .run(move |cx| {
             init(cx);
+            if !verification_instance {
+                window_raise::install();
+            }
             let (startup_window_bounds, startup_display) = match &startup_layout_window {
                 Some(layout) => {
                     let (bounds, display) = Drift::layout_window_options(layout, cx);
