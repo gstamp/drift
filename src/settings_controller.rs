@@ -98,20 +98,13 @@ impl Drift {
         enabled: bool,
         cx: &mut Context<Self>,
     ) {
-        match shell_integration::set_hook(hook, enabled) {
+        match apply_windows_hook_change(
+            &mut self.settings.windows_shell,
+            hook,
+            enabled,
+            shell_integration::set_hook,
+        ) {
             Ok(()) => {
-                match hook {
-                    shell_integration::Hook::WinE => self.settings.windows_shell.win_e = enabled,
-                    shell_integration::Hook::OpenFolders => {
-                        self.settings.windows_shell.open_folders = enabled
-                    }
-                    shell_integration::Hook::ContextMenu => {
-                        self.settings.windows_shell.context_menu = enabled
-                    }
-                    shell_integration::Hook::AddToPath => {
-                        self.settings.windows_shell.add_to_path = enabled
-                    }
-                }
                 self.save_settings();
                 self.chrome.status_message = Some(if enabled {
                     "Windows shell integration enabled".into()
@@ -122,5 +115,85 @@ impl Drift {
             Err(error) => self.chrome.status_message = Some(error.to_string()),
         }
         cx.notify();
+    }
+}
+
+/// Applies one hook change, keeping the saved setting in step only when the
+/// registry change succeeded. Turning a hook off restores what Drift changed.
+pub(super) fn apply_windows_hook_change(
+    windows_shell: &mut config::WindowsShellSettings,
+    hook: shell_integration::Hook,
+    enabled: bool,
+    set_hook: impl FnOnce(shell_integration::Hook, bool) -> Result<(), shell_integration::ShellError>,
+) -> Result<(), shell_integration::ShellError> {
+    set_hook(hook, enabled)?;
+    match hook {
+        shell_integration::Hook::WinE => windows_shell.win_e = enabled,
+        shell_integration::Hook::OpenFolders => windows_shell.open_folders = enabled,
+        shell_integration::Hook::ContextMenu => windows_shell.context_menu = enabled,
+        shell_integration::Hook::AddToPath => windows_shell.add_to_path = enabled,
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{apply_windows_hook_change, config, shell_integration};
+
+    #[test]
+    fn turning_off_explorer_hooks_disables_each_hook_and_clears_settings() {
+        let mut settings = config::WindowsShellSettings {
+            win_e: true,
+            open_folders: true,
+            context_menu: true,
+            add_to_path: true,
+        };
+        let hooks = [
+            shell_integration::Hook::WinE,
+            shell_integration::Hook::OpenFolders,
+            shell_integration::Hook::ContextMenu,
+            shell_integration::Hook::AddToPath,
+        ];
+        let mut calls = Vec::new();
+
+        for hook in hooks {
+            apply_windows_hook_change(&mut settings, hook, false, |hook, enabled| {
+                calls.push((hook, enabled));
+                Ok(())
+            })
+            .unwrap();
+        }
+
+        assert_eq!(
+            calls,
+            [
+                (shell_integration::Hook::WinE, false),
+                (shell_integration::Hook::OpenFolders, false),
+                (shell_integration::Hook::ContextMenu, false),
+                (shell_integration::Hook::AddToPath, false),
+            ]
+        );
+        assert!(!settings.win_e);
+        assert!(!settings.open_folders);
+        assert!(!settings.context_menu);
+        assert!(!settings.add_to_path);
+    }
+
+    #[test]
+    fn failed_hook_change_keeps_the_saved_setting() {
+        let mut settings = config::WindowsShellSettings {
+            open_folders: true,
+            ..config::WindowsShellSettings::default()
+        };
+
+        let result = apply_windows_hook_change(
+            &mut settings,
+            shell_integration::Hook::OpenFolders,
+            false,
+            |_, _| Err(shell_integration::ShellError::failed("boom")),
+        );
+
+        assert!(result.is_err());
+        assert!(settings.open_folders);
     }
 }

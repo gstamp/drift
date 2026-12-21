@@ -238,12 +238,12 @@ impl Drift {
             ),
             (
                 shell_integration::Hook::OpenFolders,
-                "Open folders in Drift",
+                "Open folders in Drift instead of File Explorer",
                 self.settings.windows_shell.open_folders,
             ),
             (
                 shell_integration::Hook::ContextMenu,
-                "Add Open in Drift to folder menus",
+                "Add 'Open in Drift' to folder right-click menus",
                 self.settings.windows_shell.context_menu,
             ),
             (
