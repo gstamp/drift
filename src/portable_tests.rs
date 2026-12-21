@@ -645,6 +645,38 @@ fn ctrl_drop_between_server_folders_copies(cx: &mut TestAppContext) {
     );
 }
 
+/// Issue #8: Ctrl-dropping onto the item's own folder asks about the clash
+/// instead of silently ignoring the copy drop.
+#[gpui_kit::test]
+fn ctrl_drop_onto_the_same_folder_copies_with_clash_handling(cx: &mut TestAppContext) {
+    let _config = isolated_config("server-copy-same-folder");
+    let device = Device::nextcloud();
+    let storage = device.mock.storage_root();
+    let source = device.mock.folder(&storage, "Source");
+    device.mock.file(&source, "report.txt", b"report");
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &source);
+    select(cx, &view, &["report.txt"]);
+    cx.update(|cx| {
+        view.update(cx, |this, _| {
+            let payload = FileDrag {
+                paths: Vec::new(),
+                folders: Vec::new(),
+                portable: this.panel_selected_portable(PanelId::from(0)),
+            };
+            let paths = crate::portable_ui::drag_sources(&payload);
+            this.drop_into_panel(PanelId::from(0), paths, drag_cue::DropEffect::Copy);
+        });
+    });
+    let asked = finish(cx, &view);
+    assert!(
+        asked.conflict.is_some(),
+        "the copy job asks about the clash with the original"
+    );
+    assert_eq!(device.mock.names(&source), ["report.txt"]);
+}
+
 /// Issue #8: a folder row inside a server panel is a drop target.
 #[gpui_kit::test]
 fn dropping_on_a_server_folder_row_moves_into_that_folder(cx: &mut TestAppContext) {

@@ -417,8 +417,15 @@ pub trait PortableSession {
     /// Returns the new object ID. Backends without a native copy may leave
     /// [`DeviceCaps::copy_objects`] false and let the transfer layer stream
     /// the copy instead.
-    fn copy_object(&mut self, object_id: &str, destination: &str) -> Result<String, PortableError> {
-        self.copy_object_as(object_id, destination, object_id)
+    fn copy_object(
+        &mut self,
+        _object_id: &str,
+        _destination: &str,
+    ) -> Result<String, PortableError> {
+        Err(PortableError::new(
+            PortableErrorKind::NotSupported,
+            "This device cannot copy items",
+        ))
     }
     /// Copy an item into the folder `destination` under `name`. Returns the
     /// new object ID.
@@ -432,6 +439,11 @@ pub trait PortableSession {
             PortableErrorKind::NotSupported,
             "This device cannot copy items",
         ))
+    }
+    /// The current size of a file object, when the backend can report it.
+    /// Used to refresh listing sizes before streaming a copy.
+    fn file_size(&mut self, _object_id: &str) -> Result<Option<u64>, PortableError> {
+        Ok(None)
     }
 }
 

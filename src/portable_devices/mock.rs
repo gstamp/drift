@@ -569,6 +569,16 @@ impl PortableSession for MockSession {
         self.copy_object_as(object_id, destination, &name)
     }
 
+    fn file_size(&mut self, object_id: &str) -> Result<Option<u64>, PortableError> {
+        let state = self.state();
+        Self::connected(&state)?;
+        let object = state
+            .objects
+            .get(object_id)
+            .ok_or_else(|| PortableError::new(PortableErrorKind::NotFound, "No such item"))?;
+        Ok((!object.folder).then_some(object.data.len() as u64))
+    }
+
     fn copy_object_as(
         &mut self,
         object_id: &str,

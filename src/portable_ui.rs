@@ -1273,9 +1273,10 @@ impl Drift {
             }
         };
         if !portable.is_empty() {
-            if portable
-                .iter()
-                .any(|item| item.item.parent().as_ref() == Some(&folder))
+            if mode == fs::TransferMode::Move
+                && portable
+                    .iter()
+                    .any(|item| item.item.parent().as_ref() == Some(&folder))
             {
                 return;
             }
