@@ -98,12 +98,18 @@ impl MockBackend {
     /// A server account ("dav:") over the same in-memory store, for UI paths
     /// that branch on server device IDs without HTTP.
     pub fn nextcloud() -> Self {
+        Self::nextcloud_named("dav:mock", "Home cloud")
+    }
+
+    /// A second server account with its own device ID, for moves between
+    /// server accounts.
+    pub fn nextcloud_named(id: &str, name: &str) -> Self {
         let mock = Self::phone();
         {
             let mut state = mock.state();
             state.device = PortableDevice {
-                id: "dav:mock".into(),
-                name: "Home cloud".into(),
+                id: id.into(),
+                name: name.into(),
                 manufacturer: None,
                 kind: super::DeviceKind::Nextcloud,
             };

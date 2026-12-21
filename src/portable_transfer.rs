@@ -54,12 +54,12 @@ pub(crate) struct TransferResult {
     pub report: OperationReport,
     /// Device sources still to do (device-to-PC), offered for Retry.
     pub retry_items: Vec<PortableSource>,
-    /// New top-level items on the device (PC-to-device and copies within a
-    /// device), for undo.
+    /// New top-level items on the device (PC-to-device and copies within or
+    /// between devices), for undo.
     pub created: Vec<(PortableItemRef, String)>,
     /// Device folders whose listings changed.
     pub changed: Vec<PortableItemRef>,
-    /// Moves within the device, as undo records them.
+    /// Moves within or between devices, as undo records them.
     pub moved: Vec<PortableChange>,
 }
 
@@ -74,6 +74,15 @@ impl From<PortableError> for ItemError {
             Self::Cancelled
         } else {
             Self::Failed(error)
+        }
+    }
+}
+
+fn into_portable_error(error: ItemError) -> PortableError {
+    match error {
+        ItemError::Failed(error) => error,
+        ItemError::Cancelled => {
+            PortableError::new(PortableErrorKind::Cancelled, "The operation was cancelled")
         }
     }
 }
@@ -1058,8 +1067,10 @@ pub(crate) fn create_folder(
     Ok(parent.child(id, name))
 }
 
-/// Move items to another folder on the same device. Devices that lack the
-/// move command refuse rather than copying everything through the PC.
+/// Move items to another folder on the same device or another device.
+/// Moves between devices stream the copy to the destination and delete each
+/// source only after its copy is complete. Same-device moves use the device's
+/// move command; devices that lack it refuse rather than streaming.
 /// Whether `folder` is `item` or lies below it on the same device.
 fn is_same_or_inside(folder: &PortableItemRef, item: &PortableItemRef) -> bool {
     folder.device_id == item.device_id
@@ -1077,6 +1088,21 @@ pub(crate) fn move_within_device(
     resolution: Option<&ConflictResolution>,
     control: &Control<'_>,
 ) -> Outcome<TransferResult> {
+    // A move between devices streams the copy to the destination and removes
+    // each source only after its copy is complete.
+    if items
+        .iter()
+        .any(|source| source.item.device_id != destination.device_id)
+    {
+        return transfer_within(
+            backend,
+            items,
+            destination,
+            fs::TransferMode::Move,
+            resolution,
+            control,
+        );
+    }
     let mut result = TransferResult::default();
     if let Some(source) = items
         .iter()
@@ -1484,17 +1510,46 @@ pub(crate) fn copy_within_device(
     resolution: Option<&ConflictResolution>,
     control: &Control<'_>,
 ) -> Outcome<TransferResult> {
+    transfer_within(
+        backend,
+        items,
+        destination,
+        fs::TransferMode::Copy,
+        resolution,
+        control,
+    )
+}
+
+/// Copy or move items between device folders. Cross-device moves stream the
+/// destination copy and delete each source only after its copy completes.
+fn transfer_within(
+    backend: &dyn PortableBackend,
+    items: &[PortableSource],
+    destination: &PortableItemRef,
+    mode: fs::TransferMode,
+    resolution: Option<&ConflictResolution>,
+    control: &Control<'_>,
+) -> Outcome<TransferResult> {
     let mut result = TransferResult::default();
     if let Some(source) = items
         .iter()
         .find(|source| is_same_or_inside(destination, &source.item))
     {
         result.report.operation_error = Some(format!(
-            "{} cannot be copied into itself or one of its own folders",
-            source.item.name
+            "{} cannot be {} into itself or one of its own folders",
+            source.item.name,
+            match mode {
+                fs::TransferMode::Copy => "copied",
+                fs::TransferMode::Move => "moved",
+            }
         ));
         return Outcome::Done(result);
     }
+    let already_there = |source: &PortableSource| {
+        mode == fs::TransferMode::Move
+            && source.item.device_id == destination.device_id
+            && source.item.parent().as_ref() == Some(destination)
+    };
     let mut destination_session = match backend.open(&destination.device_id) {
         Ok(session) => session,
         Err(error) => {
@@ -1514,6 +1569,7 @@ pub(crate) fn copy_within_device(
     if resolution.is_none() {
         let clashes: Vec<NameClash> = items
             .iter()
+            .filter(|source| !already_there(source))
             .filter_map(|source| {
                 find_child(&children, &source.item.name).map(|(_, _, folder)| NameClash {
                     source: clash_key(source),
@@ -1539,7 +1595,10 @@ pub(crate) fn copy_within_device(
             .unwrap_or(ConflictChoice::KeepBoth)
     };
     let merges_existing = |source: &PortableSource| {
-        if !source.is_folder || replace_choice(source) != ConflictChoice::Replace {
+        if mode != fs::TransferMode::Copy
+            || !source.is_folder
+            || replace_choice(source) != ConflictChoice::Replace
+        {
             return false;
         }
         let Some((_, existing_id, existing_folder)) = find_child(&children, &source.item.name)
@@ -1557,10 +1616,11 @@ pub(crate) fn copy_within_device(
     let mut total_stream_bytes = 0u64;
     let mut native_copy_supported = destination_caps.copy_objects;
     for (index, source) in items.iter().enumerate() {
-        let native = source.item.device_id == destination.device_id
+        let native = mode == fs::TransferMode::Copy
+            && source.item.device_id == destination.device_id
             && native_copy_supported
             && !merges_existing(source);
-        if native {
+        if native || already_there(source) {
             continue;
         }
         if control.is_cancelled() {
@@ -1610,6 +1670,10 @@ pub(crate) fn copy_within_device(
             result.report.cancelled_items += items.len() - index;
             break;
         }
+        if already_there(source) {
+            result.report.skipped += 1;
+            continue;
+        }
         if let Some(error) = prewalk_failures[index].take() {
             let disconnected = error.kind == PortableErrorKind::Disconnected;
             result
@@ -1644,7 +1708,8 @@ pub(crate) fn copy_within_device(
                             keep_both_name(&source.item.name, source.is_folder, |candidate| {
                                 taken.contains(&candidate.to_lowercase())
                             });
-                    } else if *existing_folder && source.is_folder {
+                    } else if mode == fs::TransferMode::Copy && *existing_folder && source.is_folder
+                    {
                         merge_plan = Some((existing_id.clone(), existing_name.clone()));
                     } else {
                         replace_plan =
@@ -1721,7 +1786,7 @@ pub(crate) fn copy_within_device(
             .map(|_| free_temp_name(&source.item.name, &taken));
         let target_name = temp_name.clone().unwrap_or_else(|| final_name.clone());
         let same_device = source.item.device_id == destination.device_id;
-        let native = same_device && native_copy_supported;
+        let native = mode == fs::TransferMode::Copy && same_device && native_copy_supported;
         let copied = if native {
             let copy_result = if target_name == source.item.name {
                 destination_session.copy_object(&source.item.object_id, &destination.object_id)
@@ -1827,9 +1892,41 @@ pub(crate) fn copy_within_device(
             }
         }
         result.report.completed += 1;
-        result
-            .created
-            .push((destination.clone(), final_name.clone()));
+        if mode == fs::TransferMode::Move {
+            match source_session(backend, &mut source_sessions, &source.item.device_id)
+                .and_then(|session| delete_tree(session, &source.item, source.is_folder))
+            {
+                Ok(()) => {
+                    if let Some(from) = source.item.parent() {
+                        result.moved.push(PortableChange::Moved {
+                            from: from.clone(),
+                            to: destination.clone(),
+                            name: final_name.clone(),
+                            original: source.item.name.clone(),
+                        });
+                        if !result.changed.contains(&from) {
+                            result.changed.push(from);
+                        }
+                    }
+                }
+                Err(error) => {
+                    // The destination copy is complete. Leave it and the
+                    // source as they are; a partially deleted source folder
+                    // must not be paired with an undo that removes the copy.
+                    result.report.failures.push(format!(
+                        "{} was copied to the {} but could not be removed from the {}: {}",
+                        source.item.name,
+                        crate::portable_devices::place_word(&destination.device_id),
+                        crate::portable_devices::place_word(&source.item.device_id),
+                        error.message
+                    ));
+                }
+            }
+        } else {
+            result
+                .created
+                .push((destination.clone(), final_name.clone()));
+        }
         taken.insert(final_name.to_lowercase());
         if meter.total == 0 {
             (control.progress)(result.report.completed as u64, items.len().max(1) as u64);
@@ -1852,6 +1949,7 @@ pub(crate) enum PortableChange {
         to: String,
     },
     /// `original` became `name` when Keep both renamed it on the way.
+    /// `from` and `to` may be on different devices.
     Moved {
         from: PortableItemRef,
         to: PortableItemRef,
@@ -1880,6 +1978,7 @@ impl PortableChange {
                 crate::webdav::path::join(&parent.object_id, from),
                 crate::webdav::path::join(&parent.object_id, to),
             ),
+            Self::Moved { from, to, .. } if from.device_id != to.device_id => return None,
             Self::Moved {
                 from,
                 to,
@@ -1928,6 +2027,17 @@ pub(crate) fn apply_change(
     change: &PortableChange,
     redo: bool,
 ) -> Result<(), PortableError> {
+    if let PortableChange::Moved {
+        from,
+        to,
+        name,
+        original,
+    } = change
+    {
+        if from.device_id != to.device_id {
+            return apply_moved_across_devices(backend, from, to, name, original, redo);
+        }
+    }
     let device = match change {
         PortableChange::Created { parent, .. } | PortableChange::Renamed { parent, .. } => {
             &parent.device_id
@@ -1980,6 +2090,73 @@ pub(crate) fn apply_change(
         }
     };
     result
+}
+
+/// Undo or redo a move between devices by streaming the copy back or forward
+/// and deleting the old copy only after the new one is complete.
+fn apply_moved_across_devices(
+    backend: &dyn PortableBackend,
+    from: &PortableItemRef,
+    to: &PortableItemRef,
+    name: &str,
+    original: &str,
+    redo: bool,
+) -> Result<(), PortableError> {
+    let (source, target, current, wanted) = if redo {
+        (from, to, original, name)
+    } else {
+        (to, from, name, original)
+    };
+    let mut source_session = backend.open(&source.device_id)?;
+    let mut target_session = backend.open(&target.device_id)?;
+    let (found, source_is_folder) = find_named(source_session.as_mut(), source, current)?;
+    let target_children = device_children(target_session.as_mut(), target)?;
+    if let Some((existing, _, _)) = find_child(&target_children, wanted) {
+        return Err(PortableError::other(format!(
+            "{existing} already exists in {}",
+            target.name
+        )));
+    }
+    let never = || false;
+    let ignore = |_, _| {};
+    let control = Control {
+        cancelled: &never,
+        progress: &ignore,
+    };
+    let source_item = PortableSource {
+        item: found.clone(),
+        is_folder: source_is_folder,
+        size: 0,
+        modified: None,
+    };
+    let node = walk_source_device(source_session.as_mut(), source_item, &control)
+        .map_err(into_portable_error)?;
+    let mut meter = Meter {
+        control: &control,
+        done: 0,
+        total: node.bytes(),
+    };
+    copy_tree_streamed(
+        source_session.as_mut(),
+        target_session.as_mut(),
+        &node,
+        target,
+        wanted,
+        &mut meter,
+    )
+    .map_err(into_portable_error)?;
+    if let Err(error) = delete_tree(source_session.as_mut(), &found, source_is_folder) {
+        // Keep the complete new copy: deleting it could lose items already
+        // removed from a source folder that failed part-way through.
+        return Err(PortableError::new(
+            error.kind,
+            format!(
+                "{}; the complete copy is still in {}",
+                error.message, target.name
+            ),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2955,6 +3132,340 @@ mod tests {
         let copied_file = backend.second.child(&copied, "a.txt").unwrap();
         assert_eq!(backend.second.data(&copied_file).unwrap(), b"alpha");
         assert_eq!(backend.first.names(&from), ["Album"], "the source stays");
+    }
+
+    #[test]
+    fn moves_between_devices_stream_then_delete_only_after_copying() {
+        let first = MockBackend::nextcloud_named("dav:one", "One");
+        let second = MockBackend::nextcloud_named("dav:two", "Two");
+        let source_storage = first.storage_root();
+        let destination_storage = second.storage_root();
+        let from = first.folder(&source_storage, "Source");
+        let to = second.folder(&destination_storage, "Destination");
+        let album = first.folder(&from, "Album");
+        first.file(&album, "a.txt", b"alpha");
+        let note = first.file(&from, "note.txt", b"beta");
+        let backend = TwoDevices { first, second };
+        let sources = vec![
+            source(&backend.first, &album),
+            source(&backend.first, &note),
+        ];
+        let (cancelled, progress) = quiet();
+        let control = Control {
+            cancelled: &cancelled,
+            progress: &progress,
+        };
+        let result = done(move_within_device(&backend, &sources, &to, None, &control));
+        assert_eq!(result.report.completed, 2, "{:?}", result.report.failures);
+        assert!(result.report.failures.is_empty());
+        assert_eq!(backend.second.names(&to), ["Album", "note.txt"]);
+        assert!(
+            backend.first.names(&from).is_empty(),
+            "moved sources leave the source server"
+        );
+        let copied_album = backend.second.child(&to, "Album").unwrap();
+        let copied_file = backend.second.child(&copied_album, "a.txt").unwrap();
+        assert_eq!(backend.second.data(&copied_file).unwrap(), b"alpha");
+        assert_eq!(
+            backend
+                .second
+                .data(&backend.second.child(&to, "note.txt").unwrap())
+                .unwrap(),
+            b"beta"
+        );
+        assert!(result.created.is_empty());
+        assert_eq!(result.moved.len(), 2);
+        let change = result
+            .moved
+            .iter()
+            .find(|change| {
+                matches!(change, PortableChange::Moved { original, .. } if original == "Album")
+            })
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            change,
+            PortableChange::Moved {
+                from: from.clone(),
+                to: to.clone(),
+                name: "Album".into(),
+                original: "Album".into(),
+            }
+        );
+        assert!(
+            change.server_path_move(true).is_none(),
+            "a move between servers must not remap paths on the source server"
+        );
+
+        for change in result.moved.iter().rev() {
+            apply_change(&backend, change, false).unwrap();
+        }
+        assert_eq!(backend.first.names(&from), ["Album", "note.txt"]);
+        assert!(backend.second.names(&to).is_empty());
+        let restored_album = backend.first.child(&from, "Album").unwrap();
+        assert_eq!(
+            backend
+                .first
+                .data(&backend.first.child(&restored_album, "a.txt").unwrap())
+                .unwrap(),
+            b"alpha"
+        );
+        for change in result.moved.iter().rev() {
+            apply_change(&backend, change, true).unwrap();
+        }
+        assert!(backend.first.names(&from).is_empty());
+        assert_eq!(backend.second.names(&to), ["Album", "note.txt"]);
+        let copied_album = backend.second.child(&to, "Album").unwrap();
+        assert_eq!(
+            backend
+                .second
+                .data(&backend.second.child(&copied_album, "a.txt").unwrap())
+                .unwrap(),
+            b"alpha"
+        );
+    }
+
+    #[test]
+    fn cross_device_move_keep_both_undo_restores_the_original_name() {
+        let first = MockBackend::nextcloud_named("dav:one", "One");
+        let second = MockBackend::nextcloud_named("dav:two", "Two");
+        let source_storage = first.storage_root();
+        let destination_storage = second.storage_root();
+        let from = first.folder(&source_storage, "Source");
+        let to = second.folder(&destination_storage, "Destination");
+        let photo = first.file(&from, "p.jpg", b"new");
+        second.file(&to, "p.jpg", b"existing");
+        let backend = TwoDevices { first, second };
+        let sources = vec![source(&backend.first, &photo)];
+        let (cancelled, progress) = quiet();
+        let control = Control {
+            cancelled: &cancelled,
+            progress: &progress,
+        };
+        let Outcome::Ask(clashes) = move_within_device(&backend, &sources, &to, None, &control)
+        else {
+            panic!("expected a clash");
+        };
+        let answers = HashMap::from([(clashes[0].source.clone(), ConflictChoice::KeepBoth)]);
+        let result = done(move_within_device(
+            &backend,
+            &sources,
+            &to,
+            Some(&answers),
+            &control,
+        ));
+        assert_eq!(result.report.completed, 1, "{:?}", result.report.failures);
+        assert_eq!(backend.second.names(&to), ["p (2).jpg", "p.jpg"]);
+        assert_eq!(
+            backend
+                .second
+                .data(&backend.second.child(&to, "p (2).jpg").unwrap())
+                .unwrap(),
+            b"new"
+        );
+        assert!(backend.first.names(&from).is_empty());
+        assert_eq!(
+            result.moved,
+            vec![PortableChange::Moved {
+                from: from.clone(),
+                to: to.clone(),
+                name: "p (2).jpg".into(),
+                original: "p.jpg".into(),
+            }]
+        );
+        let change = &result.moved[0];
+        apply_change(&backend, change, false).unwrap();
+        assert_eq!(backend.first.names(&from), ["p.jpg"]);
+        assert_eq!(backend.second.names(&to), ["p.jpg"]);
+        assert_eq!(
+            backend
+                .second
+                .data(&backend.second.child(&to, "p.jpg").unwrap())
+                .unwrap(),
+            b"existing"
+        );
+        apply_change(&backend, change, true).unwrap();
+        assert!(backend.first.names(&from).is_empty());
+        assert_eq!(backend.second.names(&to), ["p (2).jpg", "p.jpg"]);
+    }
+
+    #[test]
+    fn cross_device_move_replaces_a_folder_instead_of_merging() {
+        let first = MockBackend::nextcloud_named("dav:one", "One");
+        let second = MockBackend::nextcloud_named("dav:two", "Two");
+        let source_storage = first.storage_root();
+        let destination_storage = second.storage_root();
+        let from = first.folder(&source_storage, "Source");
+        let to = second.folder(&destination_storage, "Destination");
+        let source_album = first.folder(&from, "Album");
+        first.file(&source_album, "shared.txt", b"new");
+        first.file(&source_album, "added.txt", b"added");
+        let existing_album = second.folder(&to, "Album");
+        second.file(&existing_album, "shared.txt", b"old");
+        second.file(&existing_album, "keep.txt", b"keep");
+        let backend = TwoDevices { first, second };
+        let sources = vec![source(&backend.first, &source_album)];
+        let (cancelled, progress) = quiet();
+        let control = Control {
+            cancelled: &cancelled,
+            progress: &progress,
+        };
+        let Outcome::Ask(clashes) = move_within_device(&backend, &sources, &to, None, &control)
+        else {
+            panic!("expected a clash");
+        };
+        assert!(clashes[0].existing_is_folder);
+        let answers = HashMap::from([(clashes[0].source.clone(), ConflictChoice::Replace)]);
+        let result = done(move_within_device(
+            &backend,
+            &sources,
+            &to,
+            Some(&answers),
+            &control,
+        ));
+        assert_eq!(result.report.completed, 1, "{:?}", result.report.failures);
+        assert!(result.report.failures.is_empty());
+        assert_eq!(backend.second.names(&to), ["Album"]);
+        let moved_album = backend.second.child(&to, "Album").unwrap();
+        assert_eq!(
+            backend.second.names(&moved_album),
+            ["added.txt", "shared.txt"],
+            "replace moves the source folder instead of merging into the old one"
+        );
+        assert_eq!(
+            backend
+                .second
+                .data(&backend.second.child(&moved_album, "shared.txt").unwrap())
+                .unwrap(),
+            b"new"
+        );
+        assert!(backend.first.names(&from).is_empty());
+        assert_eq!(
+            result.moved,
+            vec![PortableChange::Moved {
+                from: from.clone(),
+                to: to.clone(),
+                name: "Album".into(),
+                original: "Album".into(),
+            }]
+        );
+        apply_change(&backend, &result.moved[0], false).unwrap();
+        assert_eq!(backend.first.names(&from), ["Album"]);
+        assert!(backend.second.names(&to).is_empty());
+    }
+
+    #[test]
+    fn cross_device_move_skip_leaves_both_sides_untouched() {
+        let first = MockBackend::nextcloud_named("dav:one", "One");
+        let second = MockBackend::nextcloud_named("dav:two", "Two");
+        let source_storage = first.storage_root();
+        let destination_storage = second.storage_root();
+        let from = first.folder(&source_storage, "Source");
+        let to = second.folder(&destination_storage, "Destination");
+        let photo = first.file(&from, "p.jpg", b"new");
+        second.file(&to, "p.jpg", b"old");
+        let backend = TwoDevices { first, second };
+        let sources = vec![source(&backend.first, &photo)];
+        let (cancelled, progress) = quiet();
+        let control = Control {
+            cancelled: &cancelled,
+            progress: &progress,
+        };
+        let Outcome::Ask(clashes) = move_within_device(&backend, &sources, &to, None, &control)
+        else {
+            panic!("expected a clash");
+        };
+        let answers = HashMap::from([(clashes[0].source.clone(), ConflictChoice::Skip)]);
+        let result = done(move_within_device(
+            &backend,
+            &sources,
+            &to,
+            Some(&answers),
+            &control,
+        ));
+        assert_eq!(result.report.skipped, 1);
+        assert_eq!(result.report.completed, 0);
+        assert_eq!(backend.first.names(&from), ["p.jpg"]);
+        assert_eq!(backend.second.names(&to), ["p.jpg"]);
+        assert_eq!(
+            backend
+                .second
+                .data(&backend.second.child(&to, "p.jpg").unwrap())
+                .unwrap(),
+            b"old"
+        );
+        assert!(result.moved.is_empty() && result.created.is_empty());
+    }
+
+    #[test]
+    fn a_cross_device_move_keeps_the_source_when_delete_fails() {
+        let first = MockBackend::nextcloud_named("dav:one", "One");
+        let second = MockBackend::nextcloud_named("dav:two", "Two");
+        let source_storage = first.storage_root();
+        let destination_storage = second.storage_root();
+        let from = first.folder(&source_storage, "Source");
+        let to = second.folder(&destination_storage, "Destination");
+        let note = first.file(&from, "note.txt", b"beta");
+        first.set_access(StorageAccess::ReadOnly);
+        let backend = TwoDevices { first, second };
+        let sources = vec![source(&backend.first, &note)];
+        let (cancelled, progress) = quiet();
+        let result = done(move_within_device(
+            &backend,
+            &sources,
+            &to,
+            None,
+            &Control {
+                cancelled: &cancelled,
+                progress: &progress,
+            },
+        ));
+        assert_eq!(result.report.completed, 1);
+        assert!(
+            result.report.failures[0].contains("could not be removed"),
+            "{:?}",
+            result.report.failures
+        );
+        assert_eq!(backend.second.names(&to), ["note.txt"]);
+        assert_eq!(backend.first.names(&from), ["note.txt"], "the source stays");
+        assert!(
+            result.moved.is_empty() && result.created.is_empty(),
+            "a failed move is left out of undo so it cannot remove the copy"
+        );
+    }
+
+    #[test]
+    fn cancelling_a_cross_device_move_leaves_the_source_and_no_partial_copy() {
+        let first = MockBackend::nextcloud_named("dav:one", "One");
+        let second = MockBackend::nextcloud_named("dav:two", "Two");
+        let source_storage = first.storage_root();
+        let destination_storage = second.storage_root();
+        let from = first.folder(&source_storage, "Source");
+        let to = second.folder(&destination_storage, "Destination");
+        let video = first.file(&from, "video.mp4", &[7u8; 64]);
+        let backend = TwoDevices { first, second };
+        let sources = vec![source(&backend.first, &video)];
+        let moved = Cell::new(0u64);
+        let cancelled = || moved.get() >= 8;
+        let progress = |done, _| moved.set(done);
+        let result = done(move_within_device(
+            &backend,
+            &sources,
+            &to,
+            None,
+            &Control {
+                cancelled: &cancelled,
+                progress: &progress,
+            },
+        ));
+        assert!(result.report.cancelled);
+        assert_eq!(result.report.completed, 0);
+        assert_eq!(backend.second.reverted(), 1);
+        assert!(backend.second.names(&to).is_empty());
+        assert_eq!(backend.first.names(&from), ["video.mp4"]);
+        assert_eq!(backend.first.data(&video).unwrap(), vec![7u8; 64]);
+        assert!(result.moved.is_empty());
+        assert!(result.created.is_empty());
     }
 
     #[test]

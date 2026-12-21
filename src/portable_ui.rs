@@ -478,6 +478,12 @@ fn within_work(
                 .moved
                 .iter()
                 .cloned()
+                .chain(result.created.iter().map(|(parent, name)| {
+                    transfer::PortableChange::Created {
+                        parent: parent.clone(),
+                        name: name.clone(),
+                    }
+                }))
                 .map(|change| file_history::FileHistoryItem::Portable(Box::new(change)))
                 .collect(),
         ),
@@ -813,11 +819,12 @@ impl Drift {
                 .iter()
                 .any(|item| item.item.device_id != destination.device_id)
         {
-            self.chrome.status_message = Some(format!(
-                "Items can only move within one {}. Copy them instead",
-                portable_devices::place_word(&destination.device_id)
-            ));
-            return;
+            for location in items.iter().filter_map(|item| item.item.parent()) {
+                if let Err(message) = self.portable_storage_deletable(&location) {
+                    self.chrome.status_message = Some(format!("{message}. Copy them instead"));
+                    return;
+                }
+            }
         }
         if let Err(message) = self.portable_storage_writable(&destination) {
             self.chrome.status_message = Some(message.to_string());

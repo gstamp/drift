@@ -4,7 +4,9 @@
 use super::{drag_cue, file_history, file_operations, fs, Drift, FileDrag, NamePrompt};
 use crate::panels::PanelId;
 use crate::portable_devices::mock::MockBackend;
-use crate::portable_devices::{PortableBackend, PortableItemRef, StorageAccess};
+use crate::portable_devices::{
+    PortableBackend, PortableDevice, PortableError, PortableItemRef, PortableSession, StorageAccess,
+};
 use crate::tests::{fixture_dir, isolated_config, tab_test_window_with_devices};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::TestAppContext;
@@ -105,6 +107,46 @@ fn apply(
         window.render_frame(cx);
     })
     .unwrap();
+}
+
+/// Two server accounts in one test backend, for moves between servers.
+struct TwoServers {
+    first: MockBackend,
+    second: MockBackend,
+}
+
+impl PortableBackend for TwoServers {
+    fn discover(&self) -> Result<Vec<PortableDevice>, PortableError> {
+        let mut devices = self.first.discover()?;
+        devices.extend(self.second.discover()?);
+        Ok(devices)
+    }
+
+    fn open(&self, device_id: &str) -> Result<Box<dyn PortableSession>, PortableError> {
+        if self.first.device().id == device_id {
+            self.first.open(device_id)
+        } else {
+            self.second.open(device_id)
+        }
+    }
+
+    fn note_changed(&self, folder: &PortableItemRef) {
+        if self.first.device().id == folder.device_id {
+            self.first.note_changed(folder);
+        } else {
+            self.second.note_changed(folder);
+        }
+    }
+
+    fn take_changed(&self) -> Vec<String> {
+        let mut changed = self.first.take_changed();
+        for key in self.second.take_changed() {
+            if !changed.contains(&key) {
+                changed.push(key);
+            }
+        }
+        changed
+    }
 }
 
 #[gpui_kit::test]
@@ -752,4 +794,87 @@ fn copying_between_server_folders_through_a_pc_folder_works(cx: &mut TestAppCont
     assert_eq!(device.mock.names(&destination), ["report.txt"]);
     assert_eq!(device.mock.names(&source), ["report.txt"]);
     let _ = std::fs::remove_dir_all(pc);
+}
+
+/// Issue #15: cutting on one server account and pasting on another moves
+/// the item, streaming the copy before deleting the source, and undo/redo
+/// put it back and move it again.
+#[gpui_kit::test]
+fn move_paste_between_server_accounts_moves_and_undo_restores(cx: &mut TestAppContext) {
+    let _config = isolated_config("server-move-paste");
+    let first = Device::nextcloud();
+    let second = Device {
+        mock: MockBackend::nextcloud_named("dav:other", "Other cloud"),
+    };
+    let source_storage = first.mock.storage_root();
+    let destination_storage = second.mock.storage_root();
+    let source = first.mock.folder(&source_storage, "Source");
+    let destination = second.mock.folder(&destination_storage, "Destination");
+    first.mock.file(&source, "report.txt", b"report");
+    let devices: Arc<dyn PortableBackend> = Arc::new(TwoServers {
+        first: first.mock.clone(),
+        second: second.mock.clone(),
+    });
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), devices);
+    open(cx, window, &view, &source);
+    assert_eq!(names(cx, &view), ["report.txt"]);
+    select(cx, &view, &["report.txt"]);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.run_action("file.cut", window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    open(cx, window, &view, &destination);
+    assert!(names(cx, &view).is_empty());
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.run_action("file.paste", window, cx);
+        });
+    })
+    .unwrap();
+    let done = finish(cx, &view);
+    apply(cx, window, &view, done);
+    assert_eq!(second.mock.names(&destination), ["report.txt"]);
+    assert_eq!(
+        second
+            .mock
+            .data(&second.mock.child(&destination, "report.txt").unwrap())
+            .unwrap(),
+        b"report"
+    );
+    assert!(
+        first.mock.names(&source).is_empty(),
+        "the moved item leaves the source server"
+    );
+    assert_eq!(names(cx, &view), ["report.txt"]);
+
+    cx.update(|cx| {
+        view.update(cx, |this, _| {
+            this.queue_file_history(file_history::HistoryDirection::Undo)
+        });
+    });
+    let undone = finish(cx, &view);
+    apply(cx, window, &view, undone);
+    assert_eq!(first.mock.names(&source), ["report.txt"]);
+    assert_eq!(
+        first
+            .mock
+            .data(&first.mock.child(&source, "report.txt").unwrap())
+            .unwrap(),
+        b"report"
+    );
+    assert!(second.mock.names(&destination).is_empty());
+
+    cx.update(|cx| {
+        view.update(cx, |this, _| {
+            this.queue_file_history(file_history::HistoryDirection::Redo)
+        });
+    });
+    let redone = finish(cx, &view);
+    apply(cx, window, &view, redone);
+    assert_eq!(second.mock.names(&destination), ["report.txt"]);
+    assert!(first.mock.names(&source).is_empty());
 }
