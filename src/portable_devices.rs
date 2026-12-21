@@ -311,6 +311,7 @@ impl StorageInfo {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DeviceCaps {
     pub move_objects: bool,
+    pub copy_objects: bool,
     pub recursive_delete: bool,
 }
 
@@ -412,6 +413,38 @@ pub trait PortableSession {
     /// Move an item into the folder `destination`. Returns its object ID
     /// afterwards, as for [`PortableSession::rename`].
     fn move_object(&mut self, object_id: &str, destination: &str) -> Result<String, PortableError>;
+    /// Copy an item into the folder `destination` under its current name.
+    /// Returns the new object ID. Backends without a native copy may leave
+    /// [`DeviceCaps::copy_objects`] false and let the transfer layer stream
+    /// the copy instead.
+    fn copy_object(
+        &mut self,
+        _object_id: &str,
+        _destination: &str,
+    ) -> Result<String, PortableError> {
+        Err(PortableError::new(
+            PortableErrorKind::NotSupported,
+            "This device cannot copy items",
+        ))
+    }
+    /// Copy an item into the folder `destination` under `name`. Returns the
+    /// new object ID.
+    fn copy_object_as(
+        &mut self,
+        _object_id: &str,
+        _destination: &str,
+        _name: &str,
+    ) -> Result<String, PortableError> {
+        Err(PortableError::new(
+            PortableErrorKind::NotSupported,
+            "This device cannot copy items",
+        ))
+    }
+    /// The current size of a file object, when the backend can report it.
+    /// Used to refresh listing sizes before streaming a copy.
+    fn file_size(&mut self, _object_id: &str) -> Result<Option<u64>, PortableError> {
+        Ok(None)
+    }
 }
 
 pub trait PortableRead {

@@ -36,6 +36,7 @@ struct State {
     bytes_until_disconnect: Option<u64>,
     access: StorageAccess,
     caps: DeviceCaps,
+    copy_not_supported: bool,
     rename_supported: bool,
     capacity: u64,
     max_object_size: Option<u64>,
@@ -81,8 +82,10 @@ impl MockBackend {
             access: StorageAccess::ReadWrite,
             caps: DeviceCaps {
                 move_objects: true,
+                copy_objects: false,
                 recursive_delete: true,
             },
+            copy_not_supported: false,
             rename_supported: true,
             capacity: 128 * 1024 * 1024 * 1024,
             max_object_size: None,
@@ -90,6 +93,22 @@ impl MockBackend {
             listings: 0,
             changed: Vec::new(),
         })))
+    }
+
+    /// A server account ("dav:") over the same in-memory store, for UI paths
+    /// that branch on server device IDs without HTTP.
+    pub fn nextcloud() -> Self {
+        let mock = Self::phone();
+        {
+            let mut state = mock.state();
+            state.device = PortableDevice {
+                id: "dav:mock".into(),
+                name: "Home cloud".into(),
+                manufacturer: None,
+                kind: super::DeviceKind::Nextcloud,
+            };
+        }
+        mock
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -232,6 +251,10 @@ impl MockBackend {
 
     pub fn set_caps(&self, caps: DeviceCaps) {
         self.state().caps = caps;
+    }
+
+    pub fn set_copy_not_supported(&self, unsupported: bool) {
+        self.state().copy_not_supported = unsupported;
     }
 
     pub fn set_rename_supported(&self, supported: bool) {
@@ -532,6 +555,108 @@ impl PortableSession for MockSession {
             .ok_or_else(|| PortableError::new(PortableErrorKind::NotFound, "No such item"))?;
         object.parent = destination.into();
         Ok(object_id.to_string())
+    }
+
+    fn copy_object(&mut self, object_id: &str, destination: &str) -> Result<String, PortableError> {
+        let name = {
+            let state = self.state();
+            state
+                .objects
+                .get(object_id)
+                .map(|object| object.name.clone())
+                .ok_or_else(|| PortableError::new(PortableErrorKind::NotFound, "No such item"))?
+        };
+        self.copy_object_as(object_id, destination, &name)
+    }
+
+    fn file_size(&mut self, object_id: &str) -> Result<Option<u64>, PortableError> {
+        let state = self.state();
+        Self::connected(&state)?;
+        let object = state
+            .objects
+            .get(object_id)
+            .ok_or_else(|| PortableError::new(PortableErrorKind::NotFound, "No such item"))?;
+        Ok((!object.folder).then_some(object.data.len() as u64))
+    }
+
+    fn copy_object_as(
+        &mut self,
+        object_id: &str,
+        destination: &str,
+        name: &str,
+    ) -> Result<String, PortableError> {
+        let mut state = self.state();
+        Self::connected(&state)?;
+        Self::writable(&state)?;
+        if !state.caps.copy_objects || state.copy_not_supported {
+            return Err(PortableError::new(
+                PortableErrorKind::NotSupported,
+                "This device cannot copy items",
+            ));
+        }
+        let source = state
+            .objects
+            .get(object_id)
+            .cloned()
+            .ok_or_else(|| PortableError::new(PortableErrorKind::NotFound, "No such item"))?;
+        if destination != "DEVICE"
+            && !state
+                .objects
+                .get(destination)
+                .is_some_and(|object| object.folder)
+        {
+            return Err(PortableError::new(
+                PortableErrorKind::NotFound,
+                "The destination folder no longer exists",
+            ));
+        }
+        if state.objects.values().any(|object| {
+            object.parent == destination
+                && (object.name.eq_ignore_ascii_case(name)
+                    || object.name.to_lowercase() == name.to_lowercase())
+        }) {
+            return Err(PortableError::other(format!(
+                "{name} already exists in that folder"
+            )));
+        }
+        let snapshot = state.objects.clone();
+        let root_id = format!("o{:05}", state.next_id);
+        state.next_id += 1;
+        state.objects.insert(
+            root_id.clone(),
+            MockObject {
+                parent: destination.into(),
+                name: name.into(),
+                folder: source.folder,
+                data: source.data.clone(),
+                modified: source.modified,
+            },
+        );
+        let mut queue = vec![(object_id.to_string(), root_id.clone())];
+        let mut index = 0;
+        while index < queue.len() {
+            let (old_id, new_id) = queue[index].clone();
+            index += 1;
+            for (child_old_id, child) in snapshot
+                .iter()
+                .filter(|(_, object)| object.parent == old_id)
+            {
+                let child_new_id = format!("o{:05}", state.next_id);
+                state.next_id += 1;
+                state.objects.insert(
+                    child_new_id.clone(),
+                    MockObject {
+                        parent: new_id.clone(),
+                        name: child.name.clone(),
+                        folder: child.folder,
+                        data: child.data.clone(),
+                        modified: child.modified,
+                    },
+                );
+                queue.push((child_old_id.clone(), child_new_id));
+            }
+        }
+        Ok(root_id)
     }
 }
 

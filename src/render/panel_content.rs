@@ -1500,6 +1500,11 @@ impl Drift {
                             let target_path = row_target_path(current_dir.as_deref(), &entry);
                             let drop_target = target_path.clone();
                             let drop_is_folder = is_folder;
+                            let portable_drop_target = if is_folder {
+                                entry.portable_target.clone()
+                            } else {
+                                None
+                            };
 
                             // Resolve `.lnk` targets on demand. The first frame
                             // shows the ordinary icon; the result arrives via
@@ -1649,11 +1654,13 @@ impl Drift {
                                 .on_drop({
                                     let view = row_view.clone();
                                     let target = drop_target.clone();
+                                    let portable_target = portable_drop_target.clone();
                                     move |payload: &FileDrag, window, cx: &mut App| {
                                         view.update(cx, |this, cx| {
-                                            this.drop_paths_on_item(
+                                            this.drop_paths_on_row(
                                                 crate::portable_ui::drag_sources(payload),
                                                 target.clone(),
+                                                portable_target.clone(),
                                                 drop_is_folder,
                                                 drag_effect(
                                                     window.modifiers(),
@@ -1667,11 +1674,13 @@ impl Drift {
                                 .on_drop({
                                     let view = row_view.clone();
                                     let target = drop_target;
+                                    let portable_target = portable_drop_target;
                                     move |paths: &ExternalPaths, window, cx: &mut App| {
                                         view.update(cx, |this, cx| {
-                                            this.drop_paths_on_item(
+                                            this.drop_paths_on_row(
                                                 paths.paths().to_vec(),
                                                 target.clone(),
+                                                portable_target.clone(),
                                                 drop_is_folder,
                                                 drag_effect(
                                                     window.modifiers(),
@@ -2041,6 +2050,11 @@ impl Drift {
                                 };
                                 let drop_target = path.clone();
                                 let drop_is_folder = is_folder;
+                                let portable_drop_target = if is_folder {
+                                    f.portable_target.clone()
+                                } else {
+                                    None
+                                };
                                 let drag_folders: Vec<PathBuf> = if is_sel {
                                     selected_folders.clone()
                                 } else if is_folder {
@@ -2205,11 +2219,13 @@ impl Drift {
                                         .on_drop({
                                             let view = card_view.clone();
                                             let target = drop_target.clone();
+                                            let portable_target = portable_drop_target.clone();
                                             move |payload: &FileDrag, window, cx: &mut App| {
                                                 view.update(cx, |this, cx| {
-                                                    this.drop_paths_on_item(
+                                                    this.drop_paths_on_row(
                                                         crate::portable_ui::drag_sources(payload),
                                                         target.clone(),
+                                                        portable_target.clone(),
                                                         drop_is_folder,
                                                         drag_effect(
                                                             window.modifiers(),
@@ -2223,11 +2239,13 @@ impl Drift {
                                         .on_drop({
                                             let view = card_view.clone();
                                             let target = drop_target;
+                                            let portable_target = portable_drop_target;
                                             move |paths: &ExternalPaths, window, cx: &mut App| {
                                                 view.update(cx, |this, cx| {
-                                                    this.drop_paths_on_item(
+                                                    this.drop_paths_on_row(
                                                         paths.paths().to_vec(),
                                                         target.clone(),
+                                                        portable_target.clone(),
                                                         drop_is_folder,
                                                         drag_effect(
                                                             window.modifiers(),
@@ -2498,6 +2516,11 @@ impl Drift {
                         let shell_type_name = this.shell_type_name_for(name.as_ref(), is_folder);
                         let drop_target = path.clone();
                         let drop_is_folder = is_folder;
+                        let portable_drop_target = if is_folder {
+                            f.portable_target.clone()
+                        } else {
+                            None
+                        };
                         let drag_folders: Vec<PathBuf> = if is_sel {
                             selected_folders.clone()
                         } else if is_folder {
@@ -2845,11 +2868,13 @@ impl Drift {
                                 .on_drop({
                                     let view = row_view.clone();
                                     let target = drop_target.clone();
+                                    let portable_target = portable_drop_target.clone();
                                     move |payload: &FileDrag, window, cx: &mut App| {
                                         view.update(cx, |this, cx| {
-                                            this.drop_paths_on_item(
+                                            this.drop_paths_on_row(
                                                 crate::portable_ui::drag_sources(payload),
                                                 target.clone(),
+                                                portable_target.clone(),
                                                 drop_is_folder,
                                                 drag_effect(
                                                     window.modifiers(),
@@ -2863,11 +2888,13 @@ impl Drift {
                                 .on_drop({
                                     let view = row_view.clone();
                                     let target = drop_target;
+                                    let portable_target = portable_drop_target;
                                     move |paths: &ExternalPaths, window, cx: &mut App| {
                                         view.update(cx, |this, cx| {
-                                            this.drop_paths_on_item(
+                                            this.drop_paths_on_row(
                                                 paths.paths().to_vec(),
                                                 target.clone(),
+                                                portable_target.clone(),
                                                 drop_is_folder,
                                                 drag_effect(
                                                     window.modifiers(),

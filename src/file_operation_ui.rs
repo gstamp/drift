@@ -555,6 +555,27 @@ impl Drift {
         self.queue_drag_transfer(paths, destination, mode);
     }
 
+    /// A drop on a row: a device folder row receives device items and PC
+    /// paths when it is a folder, otherwise the ordinary row handler runs.
+    pub(super) fn drop_paths_on_row(
+        &mut self,
+        paths: Vec<PathBuf>,
+        local_target: Option<PathBuf>,
+        portable_target: Option<crate::portable_devices::PortableItemRef>,
+        target_is_folder: bool,
+        effect: drag_cue::DropEffect,
+        cx: &mut Context<Self>,
+    ) {
+        if target_is_folder {
+            if let Some(folder) = portable_target {
+                self.drop_into_portable_folder(folder, paths, effect);
+                cx.notify();
+                return;
+            }
+        }
+        self.drop_paths_on_item(paths, local_target, target_is_folder, effect, cx);
+    }
+
     pub(super) fn drop_paths_on_item(
         &mut self,
         paths: Vec<PathBuf>,

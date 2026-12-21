@@ -95,6 +95,49 @@ impl DavSession {
             status => Err(self.client.status_error(status, path::name_of(from))),
         }
     }
+
+    fn copy_to(
+        &mut self,
+        from: &str,
+        destination: &str,
+        name: &str,
+    ) -> Result<String, PortableError> {
+        if from == STORAGE_ID {
+            return Err(PortableError::new(
+                PortableErrorKind::NotSupported,
+                "The server's files folder cannot be copied",
+            ));
+        }
+        let target = path::join(destination, name);
+        let response = self.client.send(
+            "COPY",
+            self.client.url(from),
+            vec![
+                ("Destination", self.client.url(&target)),
+                ("Overwrite", "F".into()),
+            ],
+            DavBody::Empty,
+        )?;
+        match response.status {
+            // 207 means part of a collection copy failed; remove what landed.
+            207 => {
+                let _ = self.delete(&target, true);
+                Err(PortableError::other(format!(
+                    "The server copied only part of {name}"
+                )))
+            }
+            200..=299 => Ok(path::normalize(&target)),
+            405 | 501 => Err(PortableError::new(
+                PortableErrorKind::NotSupported,
+                "The server does not support copying",
+            )),
+            412 => Err(PortableError::other(format!(
+                "{name} already exists in {}",
+                display_name(destination)
+            ))),
+            status => Err(self.client.status_error(status, path::name_of(from))),
+        }
+    }
 }
 
 fn display_name(item: &str) -> String {
@@ -193,6 +236,7 @@ impl PortableSession for DavSession {
     fn caps(&mut self) -> DeviceCaps {
         DeviceCaps {
             move_objects: true,
+            copy_objects: true,
             recursive_delete: true,
         }
     }
@@ -275,6 +319,46 @@ impl PortableSession for DavSession {
     fn move_object(&mut self, object_id: &str, destination: &str) -> Result<String, PortableError> {
         let target = path::join(destination, path::name_of(object_id));
         self.move_to(object_id, &target)
+    }
+
+    fn copy_object(&mut self, object_id: &str, destination: &str) -> Result<String, PortableError> {
+        self.copy_object_as(object_id, destination, path::name_of(object_id))
+    }
+
+    fn copy_object_as(
+        &mut self,
+        object_id: &str,
+        destination: &str,
+        name: &str,
+    ) -> Result<String, PortableError> {
+        self.copy_to(object_id, destination, name)
+    }
+
+    fn file_size(&mut self, object_id: &str) -> Result<Option<u64>, PortableError> {
+        let response = self.client.send(
+            "PROPFIND",
+            self.client.url(object_id),
+            vec![
+                ("Depth", "0".into()),
+                ("Content-Type", "application/xml; charset=utf-8".into()),
+            ],
+            DavBody::Bytes(PROPFIND_BODY.as_bytes()),
+        )?;
+        if response.status != 207 {
+            return Err(self
+                .client
+                .status_error(response.status, path::name_of(object_id)));
+        }
+        let host = self.client.host().to_string();
+        let text = response
+            .text()
+            .map_err(|error| super::client::transport_error(error, &host))?;
+        let items = propfind::parse_multistatus(&text, &self.client.account.dav_url)
+            .map_err(PortableError::other)?;
+        Ok(items
+            .into_iter()
+            .find(|item| is_same_path(&item.path, object_id))
+            .and_then(|item| item.size()))
     }
 }
 
@@ -516,6 +600,85 @@ mod tests {
         assert!(requests
             .iter()
             .all(|request| request.header("Authorization").is_some()));
+    }
+
+    #[test]
+    fn copy_uses_copy_with_overwrite_false_and_reports_unsupported_servers() {
+        let fake = FakeTransport::new();
+        fake.respond(201, "").respond(405, "").respond(412, "");
+        let mut session = session(&fake);
+        assert_eq!(
+            session.copy_object("/Photos/a b.jpg", "/Archive").unwrap(),
+            "/Archive/a b.jpg"
+        );
+        assert_eq!(
+            session
+                .copy_object_as("/Photos/a b.jpg", "/Archive", "copy.jpg")
+                .unwrap_err()
+                .kind,
+            PortableErrorKind::NotSupported
+        );
+        let taken = session
+            .copy_object("/Photos/a b.jpg", "/Archive")
+            .unwrap_err();
+        assert!(
+            taken.message.contains("already exists"),
+            "{}",
+            taken.message
+        );
+
+        let requests = fake.requests();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[0].method, "COPY");
+        assert_eq!(requests[0].url, format!("{BASE}/Photos/a%20b.jpg"));
+        assert_eq!(
+            requests[0].header("Destination"),
+            Some(&*format!("{BASE}/Archive/a%20b.jpg"))
+        );
+        assert_eq!(requests[0].header("Overwrite"), Some("F"));
+        assert_eq!(requests[0].body, b"");
+        assert_eq!(
+            requests[1].header("Destination"),
+            Some(&*format!("{BASE}/Archive/copy.jpg"))
+        );
+        assert_eq!(
+            session.copy_object("/", "/Archive").unwrap_err().kind,
+            PortableErrorKind::NotSupported,
+            "the server's files folder is not an item to copy"
+        );
+        assert_eq!(fake.requests().len(), 3);
+    }
+
+    #[test]
+    fn copy_multistatus_is_an_error_and_removes_the_partial_copy() {
+        let fake = FakeTransport::new();
+        fake.respond(207, "").respond(204, "");
+        let mut session = session(&fake);
+        let error = session
+            .copy_object("/Photos/folder", "/Archive")
+            .unwrap_err();
+        assert!(error.message.contains("only part"), "{}", error.message);
+        let requests = fake.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].method, "COPY");
+        assert_eq!(requests[1].method, "DELETE");
+        assert_eq!(requests[1].url, format!("{BASE}/Archive/folder"));
+    }
+
+    #[test]
+    fn file_size_asks_propfind_for_the_file_itself() {
+        let fake = FakeTransport::new();
+        fake.respond(
+            207,
+            r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/Photos/a%20b.jpg</d:href><d:propstat><d:prop><d:getcontentlength>42</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+        );
+        let mut session = session(&fake);
+        assert_eq!(session.file_size("/Photos/a b.jpg").unwrap(), Some(42));
+        let requests = fake.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, "PROPFIND");
+        assert_eq!(requests[0].url, format!("{BASE}/Photos/a%20b.jpg"));
+        assert_eq!(requests[0].header("Depth"), Some("0"));
     }
 
     #[test]
