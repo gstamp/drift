@@ -64,8 +64,28 @@ impl Drift {
                     .gap_0p5()
                     .child(section_label("Integration", palette))
                     .child(setup_row(
+                        "setup-win-e",
+                        "Use Drift for Win+E and File Explorer",
+                        "Makes Win+E and the File Explorer button open Drift".into(),
+                        choices.win_e,
+                        |choices| choices.win_e = !choices.win_e,
+                        running,
+                        palette,
+                        cx,
+                    ))
+                    .child(setup_row(
+                        "setup-open-folders",
+                        "Open folders in Drift",
+                        "Opens folders in Drift when opened from File Explorer".into(),
+                        choices.open_folders,
+                        |choices| choices.open_folders = !choices.open_folders,
+                        running,
+                        palette,
+                        cx,
+                    ))
+                    .child(setup_row(
                         "setup-context-menu",
-                        "Open in Drift",
+                        "Add 'Open in Drift' to folder menus",
                         "Adds Open in Drift to folder right-click menus".into(),
                         choices.context_menu,
                         |choices| choices.context_menu = !choices.context_menu,
@@ -254,7 +274,9 @@ fn setup_change_summary(plan: crate::setup::SetupPlan) -> String {
     };
     describe("desktop shortcut", plan.desktop);
     describe("Start menu shortcut", plan.start_menu);
-    describe("context menu entry", plan.context_menu);
+    describe("Win+E and File Explorer integration", plan.win_e);
+    describe("Open folders in Drift", plan.open_folders);
+    describe("Open in Drift folder menus", plan.context_menu);
     describe("PATH entry", plan.add_to_path);
     if parts.is_empty() {
         "No changes".to_string()

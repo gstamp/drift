@@ -628,6 +628,56 @@ fn app_menu_blocks_hover_on_controls_underneath(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn setup_dialog_exposes_each_windows_shell_hook_separately(cx: &mut TestAppContext) {
+    let _config = isolated_config("setup-shell-hooks");
+    let dir = fixture_dir("setup-shell-hooks");
+    let rows = fs::RealBackend::new().read_dir(&dir, crate::fs::ListingOptions::default());
+    let (window, view) = tab_test_window(cx, Box::new(fs::MockBackend::seeded(&dir, rows)));
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.settings.windows_shell.win_e = true;
+            this.settings.windows_shell.open_folders = true;
+            this.settings.windows_shell.context_menu = false;
+            this.settings.windows_shell.add_to_path = false;
+            this.open_setup_dialog(cx);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        for id in [
+            "setup-win-e",
+            "setup-open-folders",
+            "setup-context-menu",
+            "setup-path",
+        ] {
+            window.find(id);
+        }
+
+        window.click("setup-win-e", cx);
+        window.render_frame(cx);
+        window.click("setup-open-folders", cx);
+        window.render_frame(cx);
+        window.click("setup-context-menu", cx);
+        window.render_frame(cx);
+        window.click("setup-path", cx);
+        window.render_frame(cx);
+
+        view.read_with(cx, |this, _| {
+            let draft = this.chrome.setup.as_ref().expect("setup dialog is open");
+            assert!(draft.initial.win_e);
+            assert!(draft.initial.open_folders);
+            assert!(!draft.initial.context_menu);
+            assert!(!draft.initial.add_to_path);
+            assert!(!draft.choices.win_e);
+            assert!(!draft.choices.open_folders);
+            assert!(draft.choices.context_menu);
+            assert!(draft.choices.add_to_path);
+        });
+    })
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui_kit::test]
 fn sidebar_groups_and_options_do_not_change_the_listing(cx: &mut TestAppContext) {
     let _config = isolated_config("tooltip-parity-menus");
     let dir = fixture_dir("tooltip-parity-menus");
