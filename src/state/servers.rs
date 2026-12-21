@@ -18,6 +18,8 @@ pub(crate) struct Servers {
     /// The device ID of the account added last, whose sidebar row plays an
     /// entrance the first time it is drawn.
     pub(crate) added: Option<String>,
+    /// The in-app Properties dialog for a server item.
+    pub(crate) properties: Option<LocationProperties>,
 }
 
 impl Servers {
@@ -28,8 +30,17 @@ impl Servers {
             menu: None,
             remove: None,
             added: None,
+            properties: None,
         }
     }
+}
+
+/// Details shown by the Properties dialog for a server file or folder.
+#[derive(Clone)]
+pub(crate) struct LocationProperties {
+    pub(crate) title: String,
+    pub(crate) subtitle: String,
+    pub(crate) rows: Vec<(String, String)>,
 }
 
 /// The open add-server dialog. Its inputs are made when it opens and

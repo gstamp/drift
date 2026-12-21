@@ -506,6 +506,151 @@ fn delete_work(
     completion(backend.as_ref(), result, "Deleted", None, None, Vec::new())
 }
 
+fn duplicate_work(
+    backend: Arc<dyn PortableBackend>,
+    items: Vec<PortableSource>,
+    destination: PortableItemRef,
+) -> file_operations::Completion {
+    let outcome = job_control(|control| {
+        transfer::duplicate_within_device(backend.as_ref(), &items, &destination, control)
+    });
+    let result = match outcome {
+        Outcome::Ask(_) => {
+            return file_operations::Completion::error("Duplicating stopped to ask about a name");
+        }
+        Outcome::Done(result) => result,
+    };
+    let changes = result
+        .created
+        .iter()
+        .map(|(parent, name)| {
+            file_history::FileHistoryItem::Portable(Box::new(transfer::PortableChange::Created {
+                parent: parent.clone(),
+                name: name.clone(),
+            }))
+        })
+        .collect();
+    completion(
+        backend.as_ref(),
+        result,
+        "Copied",
+        None,
+        Some(("Duplicate", changes)),
+        Vec::new(),
+    )
+}
+
+fn compress_work(
+    backend: Arc<dyn PortableBackend>,
+    sources: Vec<PortableSource>,
+    destination: PortableItemRef,
+) -> file_operations::Completion {
+    let outcome = job_control(|control| {
+        crate::portable_archive::compress(backend.as_ref(), &sources, &destination, control)
+    });
+    let result = match outcome {
+        Outcome::Ask(_) => {
+            return file_operations::Completion::error("Compressing stopped to ask about a name");
+        }
+        Outcome::Done(result) => result,
+    };
+    let archive_name = result.archive_name.clone();
+    let archive_files = result.archive_files;
+    let clean = result.report.failures.is_empty()
+        && result.report.operation_error.is_none()
+        && !result.report.cancelled
+        && result.report.completed > 0;
+    let changes = result
+        .created
+        .iter()
+        .map(|(parent, name)| {
+            file_history::FileHistoryItem::Portable(Box::new(transfer::PortableChange::Created {
+                parent: parent.clone(),
+                name: name.clone(),
+            }))
+        })
+        .collect();
+    let mut done = completion(
+        backend.as_ref(),
+        result,
+        "Compressed",
+        None,
+        Some(("Compress", changes)),
+        Vec::new(),
+    );
+    if clean {
+        if let Some(name) = archive_name {
+            let plural = if archive_files == 1 { "" } else { "s" };
+            done.message = format!("Created {name} ({archive_files} file{plural})");
+        }
+    }
+    done
+}
+
+fn extract_work(
+    backend: Arc<dyn PortableBackend>,
+    archives: Vec<PortableSource>,
+    destination: PortableItemRef,
+    into_folder: bool,
+) -> file_operations::Completion {
+    let outcome = job_control(|control| {
+        crate::portable_archive::extract(
+            backend.as_ref(),
+            &archives,
+            &destination,
+            into_folder,
+            control,
+        )
+    });
+    let result = match outcome {
+        Outcome::Ask(_) => {
+            return file_operations::Completion::error("Extracting stopped to ask about a name");
+        }
+        Outcome::Done(result) => result,
+    };
+    let changes = result
+        .created
+        .iter()
+        .map(|(parent, name)| {
+            file_history::FileHistoryItem::Portable(Box::new(transfer::PortableChange::Created {
+                parent: parent.clone(),
+                name: name.clone(),
+            }))
+        })
+        .collect();
+    completion(
+        backend.as_ref(),
+        result,
+        "Extracted",
+        None,
+        Some(("Extract", changes)),
+        Vec::new(),
+    )
+}
+
+fn rename_portable_item(
+    backend: &dyn PortableBackend,
+    item: &PortableItemRef,
+    new_name: &str,
+) -> Result<(PortableItemRef, transfer::PortableChange), PortableError> {
+    let renamed = transfer::rename_item(backend, item, new_name)?;
+    let Some(parent) = renamed.parent() else {
+        return Err(PortableError::other(
+            "The renamed item has no parent folder.",
+        ));
+    };
+    let change = transfer::PortableChange::Renamed {
+        parent: parent.clone(),
+        from: item.name.clone(),
+        to: renamed.name.clone(),
+    };
+    Ok((parent, change))
+}
+
+struct PortableBatchRenameContext {
+    unchanged: usize,
+}
+
 impl Drift {
     pub(super) fn panel_portable_location(&self, id: PanelId) -> Option<PortableItemRef> {
         self.panels
@@ -573,6 +718,9 @@ impl Drift {
     ) -> bool {
         let active = self.active;
         let here = self.panel_portable_location(active);
+        let on_server = here
+            .as_ref()
+            .is_some_and(|here| crate::webdav::is_server_device(&here.device_id));
         let neighbor_target = |this: &Self, direction: isize| {
             adjacent_panel(&this.panel_leaf_ids(), this.active, direction)
         };
@@ -648,6 +796,127 @@ impl Drift {
                     ),
                     Err(message) => self.chrome.status_message = Some(message.to_string()),
                 }
+                true
+            }
+            "file.new-file" if on_server => {
+                let Some(location) = here.clone() else {
+                    return false;
+                };
+                match self.portable_storage_writable(&location) {
+                    Ok(()) => self.start_name_prompt(
+                        NamePrompt::PortableNewFile(location),
+                        "New file.txt".to_string(),
+                        window,
+                        cx,
+                    ),
+                    Err(message) => self.chrome.status_message = Some(message.to_string()),
+                }
+                true
+            }
+            "file.duplicate" if on_server => {
+                let items = self.panel_selected_portable(active);
+                if items.is_empty() {
+                    self.chrome.status_message = Some("Select one or more files first".into());
+                } else if let Some(location) = here.clone() {
+                    match self.portable_storage_writable(&location) {
+                        Ok(()) => self.queue_portable_duplicate(items, location),
+                        Err(message) => self.chrome.status_message = Some(message.to_string()),
+                    }
+                }
+                true
+            }
+            "rename.batch" if on_server => {
+                if self.panel_selected_portable(active).is_empty() {
+                    self.chrome.status_message = Some("Select one or more items first".into());
+                } else {
+                    self.close_overlays();
+                    self.open_overlay(Overlay::Rename);
+                    window.focus(&self.rename.find.input.read(cx).focus_handle(cx), cx);
+                }
+                true
+            }
+            "rename.sequential" if on_server => {
+                let items: Vec<PortableItemRef> = self
+                    .panel_selected_portable(active)
+                    .into_iter()
+                    .map(|source| source.item)
+                    .collect();
+                if items.is_empty() {
+                    self.chrome.status_message = Some("Select one or more items first".into());
+                } else if let Some(location) = here.clone() {
+                    match self.portable_storage_writable(&location) {
+                        Ok(()) => {
+                            let first_name = items[0].name.clone();
+                            self.start_name_prompt(
+                                NamePrompt::PortableRenameSequence { items, index: 0 },
+                                first_name,
+                                window,
+                                cx,
+                            );
+                        }
+                        Err(message) => self.chrome.status_message = Some(message.to_string()),
+                    }
+                }
+                true
+            }
+            "file.compress" if on_server => {
+                let sources = self.panel_selected_portable(active);
+                if sources.is_empty() {
+                    self.chrome.status_message = Some("Select files or folders to compress".into());
+                } else if let Some(location) = here.clone() {
+                    match self.portable_storage_writable(&location) {
+                        Ok(()) => self.queue_portable_compress(sources, location),
+                        Err(message) => self.chrome.status_message = Some(message.to_string()),
+                    }
+                }
+                true
+            }
+            "file.extract-here" | "file.extract-folder" if on_server => {
+                let into_folder = id == "file.extract-folder";
+                let archives: Vec<PortableSource> = self
+                    .panel_selected_portable(active)
+                    .into_iter()
+                    .filter(|source| {
+                        !source.is_folder && crate::archives::is_archive_name(&source.item.name)
+                    })
+                    .collect();
+                if archives.is_empty() {
+                    self.chrome.status_message =
+                        Some("Select one or more zip archives first".into());
+                } else if let Some(location) = here.clone() {
+                    match self.portable_storage_writable(&location) {
+                        Ok(()) => self.queue_portable_extract(archives, location, into_folder),
+                        Err(message) => self.chrome.status_message = Some(message.to_string()),
+                    }
+                }
+                true
+            }
+            "file.properties" if on_server => {
+                self.open_server_properties(active);
+                true
+            }
+            "file.reveal" => {
+                self.chrome.status_message = Some(if on_server {
+                    "Show in File Explorer isn't available for server files".into()
+                } else {
+                    "Show in File Explorer isn't available for device files".into()
+                });
+                true
+            }
+            "file.terminal" => {
+                self.chrome.status_message = Some(if on_server {
+                    "Terminal isn't available for server folders".into()
+                } else {
+                    "Terminal isn't available for device folders".into()
+                });
+                true
+            }
+            "file.pin" => {
+                self.chrome.status_message = Some(if on_server {
+                    "Folders on a server can't be pinned".into()
+                } else {
+                    "Folders on a device can't be pinned".into()
+                });
                 true
             }
             "rename.open" => {
@@ -843,6 +1112,66 @@ impl Drift {
         });
     }
 
+    fn queue_portable_duplicate(
+        &mut self,
+        items: Vec<PortableSource>,
+        destination: PortableItemRef,
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        let title = format!("Duplicating {}", describe(&items));
+        let key = operation_jobs::job_key(("portable-duplicate", &items, &destination));
+        let detail = format!("in {}", destination.name);
+        let panel = self.portable_job_panel(&destination);
+        let devices = self.locations.devices.clone();
+        self.submit_job(title, detail, panel, Some(key), (&[], false), move || {
+            duplicate_work(devices, items, destination)
+        });
+    }
+
+    fn queue_portable_compress(
+        &mut self,
+        sources: Vec<PortableSource>,
+        destination: PortableItemRef,
+    ) {
+        if sources.is_empty() {
+            return;
+        }
+        let title = format!("Compressing {}", describe(&sources));
+        let key = operation_jobs::job_key(("portable-compress", &sources, &destination));
+        let detail = format!("in {}", destination.name);
+        let panel = self.portable_job_panel(&destination);
+        let devices = self.locations.devices.clone();
+        self.submit_job(title, detail, panel, Some(key), (&[], false), move || {
+            compress_work(devices, sources, destination)
+        });
+    }
+
+    fn queue_portable_extract(
+        &mut self,
+        archives: Vec<PortableSource>,
+        destination: PortableItemRef,
+        into_folder: bool,
+    ) {
+        if archives.is_empty() {
+            return;
+        }
+        let label = match archives.as_slice() {
+            [single] => single.item.name.clone(),
+            _ => format!("{} archives", archives.len()),
+        };
+        let title = format!("Extracting {label}");
+        let key =
+            operation_jobs::job_key(("portable-extract", into_folder, &archives, &destination));
+        let detail = format!("in {}", destination.name);
+        let panel = self.portable_job_panel(&destination);
+        let devices = self.locations.devices.clone();
+        self.submit_job(title, detail, panel, Some(key), (&[], false), move || {
+            extract_work(devices, archives, destination, into_folder)
+        });
+    }
+
     /// The panel showing a device folder, else the active panel.
     fn portable_job_panel(&self, folder: &PortableItemRef) -> Option<PanelId> {
         let key = folder.key();
@@ -931,67 +1260,92 @@ impl Drift {
         self.begin_file_operation();
         self.rename.error = None;
         self.chrome.status_message = Some(match &prompt {
-            NamePrompt::PortableRename(item) | NamePrompt::PortableNewFolder(item)
+            NamePrompt::PortableRename(item)
+            | NamePrompt::PortableNewFolder(item)
+            | NamePrompt::PortableNewFile(item)
                 if crate::webdav::is_server_device(&item.device_id) =>
             {
                 format!("Updating {}…", item.device_name)
             }
+            NamePrompt::PortableRenameSequence { items, .. }
+                if items
+                    .first()
+                    .is_some_and(|item| crate::webdav::is_server_device(&item.device_id)) =>
+            {
+                items.first().map_or_else(
+                    || "Updating the device…".to_string(),
+                    |item| format!("Updating {}…", item.device_name),
+                )
+            }
             _ => "Updating the device…".into(),
         });
+        let new_file = matches!(&prompt, NamePrompt::PortableNewFile(_));
+        let next_sequence = match &prompt {
+            NamePrompt::PortableRenameSequence { items, index } if index + 1 < items.len() => {
+                Some((items.clone(), index + 1))
+            }
+            _ => None,
+        };
         let backend = self.locations.devices.clone();
         cx.spawn_in(window, async move |this, cx| {
             let worker_prompt = prompt.clone();
             let worker_name = name.clone();
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    match &worker_prompt {
-                        NamePrompt::PortableRename(item) => {
-                            let from = item.name.clone();
-                            transfer::rename_item(backend.as_ref(), item, &worker_name).and_then(
-                                |renamed| {
-                                    let Some(parent) = renamed.parent() else {
-                                        return Err(crate::portable_devices::PortableError::other(
-                                            "The renamed item has no parent folder.",
-                                        ));
-                                    };
-                                    Ok((
-                                        parent.clone(),
-                                        transfer::PortableChange::Renamed {
-                                            parent,
-                                            from,
-                                            to: worker_name.clone(),
-                                        },
-                                    ))
-                                },
-                            )
+            let result =
+                cx.background_executor()
+                    .spawn(async move {
+                        match &worker_prompt {
+                            NamePrompt::PortableRename(item) => {
+                                rename_portable_item(backend.as_ref(), item, &worker_name)
+                            }
+                            NamePrompt::PortableRenameSequence { items, index } => {
+                                let Some(item) = items.get(*index) else {
+                                    return Err(crate::portable_devices::PortableError::other(
+                                        "No selected item to rename",
+                                    ));
+                                };
+                                rename_portable_item(backend.as_ref(), item, &worker_name)
+                            }
+                            NamePrompt::PortableNewFolder(parent) => {
+                                transfer::create_folder(backend.as_ref(), parent, &worker_name).map(
+                                    |_| {
+                                        (
+                                            parent.clone(),
+                                            transfer::PortableChange::Created {
+                                                parent: parent.clone(),
+                                                name: worker_name.trim().to_string(),
+                                            },
+                                        )
+                                    },
+                                )
+                            }
+                            NamePrompt::PortableNewFile(parent) => {
+                                transfer::create_empty_file(backend.as_ref(), parent, &worker_name)
+                                    .map(|_| {
+                                        (
+                                            parent.clone(),
+                                            transfer::PortableChange::Created {
+                                                parent: parent.clone(),
+                                                name: worker_name.trim().to_string(),
+                                            },
+                                        )
+                                    })
+                            }
+                            _ => Err(portable_devices::PortableError::other(
+                                "Not a device prompt",
+                            )),
                         }
-                        NamePrompt::PortableNewFolder(parent) => {
-                            transfer::create_folder(backend.as_ref(), parent, &worker_name).map(
-                                |_| {
-                                    (
-                                        parent.clone(),
-                                        transfer::PortableChange::Created {
-                                            parent: parent.clone(),
-                                            name: worker_name.trim().to_string(),
-                                        },
-                                    )
-                                },
-                            )
-                        }
-                        _ => Err(portable_devices::PortableError::other(
-                            "Not a device prompt",
-                        )),
-                    }
-                })
-                .await;
+                    })
+                    .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.rename.pending = false;
                 let prompt_visible = this.overlays.is(Overlay::NamePrompt);
+                let succeeded = result.is_ok();
+                let mut advance_sequence = false;
                 match result {
                     Ok((folder, change)) => {
                         let label = match &change {
                             transfer::PortableChange::Renamed { .. } => "Rename",
+                            _ if new_file => "Create file",
                             _ => "Create folder",
                         };
                         if let Some(server_move) = change.server_path_move(true) {
@@ -1012,9 +1366,7 @@ impl Drift {
                         });
                         this.set_name_prompt(None);
                         this.rename.name.reset_text();
-                        if prompt_visible {
-                            window.focus(&this.chrome.focus_handle, cx);
-                        }
+                        advance_sequence = prompt_visible && next_sequence.is_some();
                     }
                     Err(error) => {
                         if prompt_visible {
@@ -1023,6 +1375,19 @@ impl Drift {
                         this.chrome.status_message =
                             Some(format!("Operation failed: {}", error.message));
                     }
+                }
+                if advance_sequence {
+                    if let Some((items, index)) = next_sequence {
+                        let next_name = items[index].name.clone();
+                        this.start_name_prompt(
+                            NamePrompt::PortableRenameSequence { items, index },
+                            next_name,
+                            window,
+                            cx,
+                        );
+                    }
+                } else if prompt_visible && succeeded {
+                    window.focus(&this.chrome.focus_handle, cx);
                 }
                 this.end_file_operation();
                 cx.notify();
@@ -1049,6 +1414,270 @@ impl Drift {
             }
         }
         true
+    }
+
+    /// The batch-rename dry run for a server panel, or `None` elsewhere.
+    pub(super) fn portable_rename_plan(
+        &self,
+        panel: PanelId,
+        rule: &crate::rename::RenameRule,
+    ) -> Option<transfer::PortableRenamePlan> {
+        let here = self.panel_portable_location(panel)?;
+        if !crate::webdav::is_server_device(&here.device_id) {
+            return None;
+        }
+        let selected: Vec<FileEntry> = {
+            let view = self.panels.get(&panel)?;
+            self.panel_visible(panel)
+                .into_iter()
+                .filter(|(_, entry)| view.is_entry_selected(entry))
+                .map(|(_, entry)| entry)
+                .collect()
+        };
+        let candidates: Vec<transfer::PortableRenameCandidate> = selected
+            .into_iter()
+            .filter_map(|entry| {
+                let item = entry.portable_target.clone()?;
+                if item.ancestors.len() < 2 {
+                    return None;
+                }
+                Some(transfer::PortableRenameCandidate {
+                    item,
+                    is_folder: entry.is_folder,
+                    mord: entry.mord,
+                })
+            })
+            .collect();
+        let mut existing_names: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for entry in self.panel_entries(panel) {
+            let Some(parent) = entry
+                .portable_target
+                .as_ref()
+                .and_then(PortableItemRef::parent)
+            else {
+                continue;
+            };
+            existing_names
+                .entry(parent.key())
+                .or_default()
+                .push(entry.view.name.to_string());
+        }
+        Some(transfer::plan_rename(&candidates, &existing_names, rule))
+    }
+
+    pub(super) fn commit_portable_batch_rename(&mut self, cx: &mut Context<Self>) {
+        if self.operations_hub.pending {
+            self.chrome.status_message =
+                Some("Wait for the current file operation to finish".into());
+            cx.notify();
+            return;
+        }
+        let active = self.active;
+        if self.panel_portable_location(active).is_none() {
+            return;
+        }
+        let rule = crate::rename::RenameRule {
+            find: self.rename.find.text().to_string(),
+            replace_with: self.rename.replace.text().to_string(),
+            add_date: self.rename.use_date,
+            add_id: self.rename.use_id,
+        };
+        let Some(plan) = self.portable_rename_plan(active, &rule) else {
+            return;
+        };
+        if !plan.conflicts.is_empty() || plan.missing_dates > 0 {
+            let mut reasons = Vec::new();
+            if !plan.conflicts.is_empty() {
+                reasons.push(format!(
+                    "{} invalid or conflicting name(s)",
+                    plan.conflicts.len()
+                ));
+            }
+            if plan.missing_dates > 0 {
+                reasons.push(format!(
+                    "{} item(s) have no modified date",
+                    plan.missing_dates
+                ));
+            }
+            self.chrome.status_message = Some(format!(
+                "Rename blocked: {}. Adjust the pattern and preview again.",
+                reasons.join(", ")
+            ));
+            cx.notify();
+            return;
+        }
+        if plan.ops.is_empty() {
+            self.chrome.status_message = Some("No names would change".into());
+            cx.notify();
+            return;
+        }
+        self.close_overlay_if(Overlay::Rename);
+        self.begin_file_operation();
+        self.chrome.status_message = Some(format!("Renaming {} items…", plan.ops.len()));
+        let context = PortableBatchRenameContext {
+            unchanged: plan.unchanged,
+        };
+        let devices = self.locations.devices.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { transfer::commit_rename_plan(devices.as_ref(), &plan) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.complete_portable_batch_rename(context, result, cx)
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn complete_portable_batch_rename(
+        &mut self,
+        context: PortableBatchRenameContext,
+        result: transfer::PortableRenameCommit,
+        cx: &mut Context<Self>,
+    ) {
+        self.end_file_operation();
+        let report = result.report;
+        let changes: Vec<transfer::PortableChange> = result
+            .applied
+            .iter()
+            .filter_map(|op| {
+                let parent = op.item.parent()?;
+                Some(transfer::PortableChange::Renamed {
+                    parent,
+                    from: op.from.clone(),
+                    to: op.to.clone(),
+                })
+            })
+            .collect();
+        let moves: Vec<crate::webdav::ServerPathMove> = changes
+            .iter()
+            .filter_map(|change| change.server_path_move(true))
+            .collect();
+        self.remap_server_locations(&moves);
+        let mut changed_parents: Vec<PortableItemRef> = changes
+            .iter()
+            .flat_map(transfer::PortableChange::folders)
+            .collect();
+        changed_parents.sort_by_key(PortableItemRef::key);
+        changed_parents.dedup_by(|left, right| left.key() == right.key());
+        let history_items: Vec<file_history::FileHistoryItem> = changes
+            .into_iter()
+            .map(|change| file_history::FileHistoryItem::Portable(Box::new(change)))
+            .collect();
+        if !history_items.is_empty() {
+            if let Some(entry) =
+                file_history::FileHistoryEntry::new("Batch rename", history_items, true)
+            {
+                self.operations_hub.history.record(entry);
+            }
+        }
+        let unchanged_suffix = if context.unchanged > 0 {
+            format!(", {} unchanged", context.unchanged)
+        } else {
+            String::new()
+        };
+        let failed = report.failures.len();
+        self.chrome.status_message = Some(if failed == 0 {
+            format!("Renamed {} item(s){unchanged_suffix}", report.completed)
+        } else {
+            let first_failure = report
+                .failures
+                .first()
+                .map(|failure| format!(" ({failure})"))
+                .unwrap_or_default();
+            if report.completed == 0 {
+                format!(
+                    "Rename failed for {failed} item(s); restored {} item(s){first_failure}{unchanged_suffix}",
+                    report.rolled_back
+                )
+            } else {
+                format!(
+                    "Renamed {} item(s), {failed} item(s) failed; restored {} item(s){first_failure}{unchanged_suffix}",
+                    report.completed,
+                    report.rolled_back
+                )
+            }
+        });
+        self.operations_hub.details = operation_recovery::OperationDetails::from_rename(&report);
+        self.overlays.set(
+            Overlay::OperationDetails,
+            self.operations_hub.details.is_some(),
+        );
+        if let Some(details) = &self.operations_hub.details {
+            self.chrome.status_message = Some(format!("{}{unchanged_suffix}", details.summary));
+        }
+        for parent in &changed_parents {
+            self.locations.devices.note_changed(parent);
+        }
+        self.reload_changed_portable_locations();
+        cx.notify();
+    }
+
+    fn open_server_properties(&mut self, active: PanelId) {
+        let Some(here) = self.panel_portable_location(active) else {
+            return;
+        };
+        let selected: Vec<(PortableSource, Option<FileEntry>)> = {
+            let entries = self.panel_visible(active);
+            self.panel_selected_portable(active)
+                .into_iter()
+                .map(|source| {
+                    let entry = entries
+                        .iter()
+                        .find(|(_, entry)| entry.portable_target.as_ref() == Some(&source.item))
+                        .map(|(_, entry)| entry.clone());
+                    (source, entry)
+                })
+                .collect()
+        };
+        let (item, entry, is_folder, source_size, source_modified) =
+            if let Some((source, entry)) = selected.into_iter().next() {
+                let is_folder = source.is_folder;
+                (source.item, entry, is_folder, source.size, source.modified)
+            } else {
+                (here.clone(), None, true, 0, None)
+            };
+        let kind = entry
+            .as_ref()
+            .map_or_else(|| "Folder".to_string(), |entry| entry.view.kind.to_string());
+        let modified = entry
+            .as_ref()
+            .map(|entry| entry.view.modified.to_string())
+            .filter(|text| text != "--")
+            .or_else(|| {
+                source_modified
+                    .map(|time| fs::format_modified(time).0)
+                    .filter(|text| !text.is_empty())
+            })
+            .unwrap_or_else(|| "--".to_string());
+        let size = if is_folder {
+            entry
+                .as_ref()
+                .and_then(|entry| entry.size_bytes)
+                .map(|size| fs::format_size(size).0)
+                .unwrap_or_else(|| "--".to_string())
+        } else {
+            fs::format_size(source_size).0
+        };
+        let display_path = item.display_path();
+        let rows = vec![
+            ("Name".to_string(), item.name.clone()),
+            ("Location".to_string(), display_path.clone()),
+            ("Type".to_string(), kind),
+            ("Size".to_string(), size),
+            ("Modified".to_string(), modified),
+            ("Server".to_string(), item.device_name.clone()),
+            ("Server path".to_string(), item.object_id.clone()),
+        ];
+        self.servers.properties = Some(state::servers::LocationProperties {
+            title: item.name.clone(),
+            subtitle: display_path,
+            rows,
+        });
+        self.open_overlay(Overlay::ServerProperties);
     }
 
     /// Open the selected device file in its default app, from a copy on the

@@ -69,6 +69,11 @@ impl Drift {
             .panels
             .get(&self.active)
             .map_or(0, |panel| panel.selection.len());
+        let portable_location = self.panel_portable_location(self.active);
+        let in_portable = portable_location.is_some();
+        let in_server = portable_location
+            .as_ref()
+            .is_some_and(|here| crate::webdav::is_server_device(&here.device_id));
         let mut matches = actions
             .into_iter()
             .filter(|(id, _)| {
@@ -80,6 +85,21 @@ impl Drift {
                 }
             })
             .filter(|(id, _)| match id.as_str() {
+                "file.reveal" | "file.terminal" | "file.pin" | "bookmark.toggle" if in_portable => {
+                    false
+                }
+                "file.new-file"
+                | "file.duplicate"
+                | "rename.batch"
+                | "rename.sequential"
+                | "file.compress"
+                | "file.extract-here"
+                | "file.extract-folder"
+                | "file.properties"
+                    if in_portable && !in_server =>
+                {
+                    false
+                }
                 "inspector.word-wrap"
                 | "inspector.whitespace"
                 | "inspector.line-numbers"

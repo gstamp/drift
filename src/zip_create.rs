@@ -307,7 +307,7 @@ fn write_archive(
     Ok(files)
 }
 
-fn is_precompressed(name: &str) -> bool {
+pub(crate) fn is_precompressed(name: &str) -> bool {
     Path::new(name)
         .extension()
         .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
@@ -341,7 +341,7 @@ fn set_hidden(_: &Path, _: bool) {}
 
 /// Zip stores local wall-clock time, as Explorer does.
 #[cfg(windows)]
-fn dos_time(modified: Option<SystemTime>) -> DateTime {
+pub(crate) fn dos_time(modified: Option<SystemTime>) -> DateTime {
     use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
     use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
     const UNIX_TO_FILETIME: u64 = 116_444_736_000_000_000;
@@ -379,7 +379,7 @@ fn dos_time(modified: Option<SystemTime>) -> DateTime {
 }
 
 #[cfg(not(windows))]
-fn dos_time(_: Option<SystemTime>) -> DateTime {
+pub(crate) fn dos_time(_: Option<SystemTime>) -> DateTime {
     DateTime::default_for_write()
 }
 

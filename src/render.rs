@@ -395,6 +395,7 @@ impl Render for Drift {
         let layout_save_popup = self.layout_save_popup(window, cx);
         let clear_confirmation = self.clear_confirmation(cx);
         let server_dialog = self.server_dialog_el(cx);
+        let server_properties = self.server_properties_el(cx);
         let server_remove = self.server_remove_el(cx);
         let server_menu = self.server_menu_el(window, cx);
         let operation_result = self.operation_result_popup(window, cx);
@@ -954,6 +955,7 @@ impl Render for Drift {
                         || this.overlays.is(Overlay::DetailsColumns)
                         || this.overlays.is(Overlay::Rename)
                         || this.overlays.is(Overlay::NamePrompt)
+                        || this.overlays.is(Overlay::ServerProperties)
                         || this.overlays.is(Overlay::Options)
                         || this.overlays.is(Overlay::AppMenu)
                         || this.confirm_clear.is_some()
@@ -1835,6 +1837,7 @@ impl Render for Drift {
             .when_some(layout_save_popup, |element, popup| element.child(popup))
             .when_some(clear_confirmation, |element, popup| element.child(popup))
             .when_some(server_dialog, |element, popup| element.child(popup))
+            .when_some(server_properties, |element, popup| element.child(popup))
             .when_some(server_remove, |element, popup| element.child(popup))
             .when_some(server_menu, |element, popup| element.child(popup))
             .when_some(operation_pill, |element, pill| element.child(pill))

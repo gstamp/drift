@@ -102,7 +102,10 @@ pub(crate) fn perform_name_edit(
         NamePrompt::NewFolder(directory) | NamePrompt::NewFile(directory) => {
             Some(directory.as_path())
         }
-        NamePrompt::PortableRename(_) | NamePrompt::PortableNewFolder(_) => {
+        NamePrompt::PortableRename(_)
+        | NamePrompt::PortableRenameSequence { .. }
+        | NamePrompt::PortableNewFolder(_)
+        | NamePrompt::PortableNewFile(_) => {
             return Err("Device items are renamed through the device".into());
         }
     };
@@ -130,9 +133,12 @@ pub(crate) fn perform_name_edit(
                 renamed_from: None,
             })
         }
-        NamePrompt::PortableRename(_) | NamePrompt::PortableNewFolder(_) => Err(
-            RenameError::failed("Portable names are handled before the filesystem edit."),
-        ),
+        NamePrompt::PortableRename(_)
+        | NamePrompt::PortableRenameSequence { .. }
+        | NamePrompt::PortableNewFolder(_)
+        | NamePrompt::PortableNewFile(_) => Err(RenameError::failed(
+            "Portable names are handled before the filesystem edit.",
+        )),
         NamePrompt::NewFile(directory) => {
             let path = directory.join(name);
             std::fs::OpenOptions::new()

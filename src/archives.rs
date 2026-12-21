@@ -254,7 +254,7 @@ fn is_reserved_windows_name(name: &str) -> bool {
 
 /// Split a zip entry name into safe path components. `None` means the name
 /// would leave the archive root or cannot exist on Windows.
-fn safe_components(name: &str) -> Option<Vec<String>> {
+pub(crate) fn safe_components(name: &str) -> Option<Vec<String>> {
     let normalized = name.replace('\\', "/");
     if normalized.starts_with('/') {
         return None;

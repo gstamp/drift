@@ -63,6 +63,7 @@ mod panel_preferences;
 mod panels;
 mod path_remapping;
 mod platform;
+mod portable_archive;
 mod portable_devices;
 #[cfg(test)]
 mod portable_tests;
@@ -782,8 +783,15 @@ enum NamePrompt {
     NewFile(PathBuf),
     /// Rename an item on a portable device.
     PortableRename(portable_devices::PortableItemRef),
+    /// Rename selected device items one after another.
+    PortableRenameSequence {
+        items: Vec<portable_devices::PortableItemRef>,
+        index: usize,
+    },
     /// Create a folder in a portable-device folder.
     PortableNewFolder(portable_devices::PortableItemRef),
+    /// Create an empty file in a portable-device folder.
+    PortableNewFile(portable_devices::PortableItemRef),
 }
 
 struct BatchRenameContext {

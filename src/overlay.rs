@@ -73,6 +73,8 @@ pub(crate) enum Overlay {
     FolderViewMenu(PanelId),
     /// The tab options menu for one panel.
     TabOptions(PanelId),
+    /// The Properties dialog for a server file or folder.
+    ServerProperties,
 }
 
 /// The one open popup, if any. Opening a popup replaces the previous one.
