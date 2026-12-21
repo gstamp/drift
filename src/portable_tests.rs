@@ -24,6 +24,12 @@ impl Device {
         }
     }
 
+    fn nextcloud() -> Self {
+        Self {
+            mock: MockBackend::nextcloud(),
+        }
+    }
+
     fn devices(&self) -> Arc<dyn PortableBackend> {
         Arc::new(self.mock.clone())
     }
@@ -487,4 +493,231 @@ fn a_filter_that_hides_device_rows_offers_clear_filters(cx: &mut TestAppContext)
         assert!(window.find("p0-clear-filters").visible());
     })
     .unwrap();
+}
+
+/// Issue #8: copy/paste between two folders on a Nextcloud account.
+#[gpui_kit::test]
+fn copy_paste_between_server_folders_copies_and_undo_removes_the_copy(cx: &mut TestAppContext) {
+    let _config = isolated_config("server-copy-paste");
+    let device = Device::nextcloud();
+    let storage = device.mock.storage_root();
+    let source = device.mock.folder(&storage, "Source");
+    let destination = device.mock.folder(&storage, "Destination");
+    device.mock.file(&source, "report.txt", b"report");
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &source);
+    assert_eq!(names(cx, &view), ["report.txt"]);
+    select(cx, &view, &["report.txt"]);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.run_action("file.copy", window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    open(cx, window, &view, &destination);
+    assert!(names(cx, &view).is_empty());
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.run_action("file.paste", window, cx);
+        });
+    })
+    .unwrap();
+    let done = finish(cx, &view);
+    apply(cx, window, &view, done);
+    assert_eq!(device.mock.names(&destination), ["report.txt"]);
+    assert_eq!(device.mock.names(&source), ["report.txt"]);
+    let copied = device.mock.child(&destination, "report.txt").unwrap();
+    assert_eq!(device.mock.data(&copied).unwrap(), b"report");
+    assert_eq!(names(cx, &view), ["report.txt"]);
+
+    cx.update(|cx| {
+        view.update(cx, |this, _| {
+            this.queue_file_history(file_history::HistoryDirection::Undo)
+        });
+    });
+    let undone = finish(cx, &view);
+    apply(cx, window, &view, undone);
+    assert!(
+        device.mock.names(&destination).is_empty(),
+        "undo removes the copy"
+    );
+    assert_eq!(
+        device.mock.names(&source),
+        ["report.txt"],
+        "undo keeps the original"
+    );
+}
+
+/// Issue #8: `file.copy-next-panel` between two server-folder panels.
+#[gpui_kit::test]
+fn copy_to_neighbor_panel_between_server_folders_copies(cx: &mut TestAppContext) {
+    let _config = isolated_config("server-copy-neighbor-panel");
+    let device = Device::nextcloud();
+    let storage = device.mock.storage_root();
+    let source = device.mock.folder(&storage, "Source");
+    let destination = device.mock.folder(&storage, "Destination");
+    device.mock.file(&source, "report.txt", b"report");
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &source);
+    assert_eq!(names(cx, &view), ["report.txt"]);
+    select(cx, &view, &["report.txt"]);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.split_active(PanelId::from(0), crate::SplitDir::SideBySide, window, cx);
+            this.panel_navigate(PanelId::from(1), &destination.key(), cx);
+            this.poll_backend();
+            this.active = PanelId::from(0);
+            this.run_action("file.copy-next-panel", window, cx);
+        });
+    })
+    .unwrap();
+    let done = finish(cx, &view);
+    apply(cx, window, &view, done);
+    assert_eq!(device.mock.names(&destination), ["report.txt"]);
+    assert_eq!(device.mock.names(&source), ["report.txt"]);
+}
+
+/// Issue #8: Ctrl-dragging a server item onto another server folder copies.
+#[gpui_kit::test]
+fn ctrl_drop_between_server_folders_copies(cx: &mut TestAppContext) {
+    let _config = isolated_config("server-copy-drag");
+    let device = Device::nextcloud();
+    let storage = device.mock.storage_root();
+    let source = device.mock.folder(&storage, "Source");
+    let destination = device.mock.folder(&storage, "Destination");
+    device.mock.file(&source, "report.txt", b"report");
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &source);
+    select(cx, &view, &["report.txt"]);
+    let portable = cx.update(|cx| view.read(cx).panel_selected_portable(PanelId::from(0)));
+    assert_eq!(portable.len(), 1);
+
+    // Ctrl makes the drag cue and status hint promise a copy.
+    let control = gpui_kit::Modifiers {
+        control: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        drag_cue::DropEffect::for_modifiers(control, fs::TransferMode::Move),
+        drag_cue::DropEffect::Copy
+    );
+    cx.update_window(window, |_, _, cx| {
+        view.update(cx, |this, cx| {
+            this.track_drag_cue(PanelId::from(0), true, 1, fs::TransferMode::Move, cx);
+        });
+        assert_eq!(
+            view.read(cx)
+                .panel_drag_hint(PanelId::from(0), control)
+                .as_deref(),
+            Some("Drop to copy 1 item · Shift to move · Alt for shortcuts")
+        );
+    })
+    .unwrap();
+
+    open(cx, window, &view, &destination);
+    assert!(names(cx, &view).is_empty());
+    cx.update(|cx| {
+        view.update(cx, |this, _| {
+            let payload = FileDrag {
+                paths: Vec::new(),
+                folders: Vec::new(),
+                portable: portable.clone(),
+            };
+            let paths = crate::portable_ui::drag_sources(&payload);
+            this.drop_into_panel(PanelId::from(0), paths, drag_cue::DropEffect::Copy);
+        });
+    });
+    let done = finish(cx, &view);
+    apply(cx, window, &view, done);
+    assert_eq!(
+        device.mock.names(&destination),
+        ["report.txt"],
+        "the dropped item is in the destination"
+    );
+    assert_eq!(
+        device.mock.names(&source),
+        ["report.txt"],
+        "a Ctrl+drop formatted as Copy keeps the source folder's original"
+    );
+}
+
+/// Issue #8: a folder row inside a server panel is a drop target.
+#[gpui_kit::test]
+fn dropping_on_a_server_folder_row_moves_into_that_folder(cx: &mut TestAppContext) {
+    let _config = isolated_config("server-row-drop");
+    let device = Device::nextcloud();
+    let storage = device.mock.storage_root();
+    let source = device.mock.folder(&storage, "Source");
+    let destination = device.mock.folder(&storage, "Destination");
+    let inner = device.mock.folder(&destination, "Inner");
+    device.mock.file(&source, "report.txt", b"report");
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &source);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.split_active(PanelId::from(0), crate::SplitDir::SideBySide, window, cx);
+            this.panel_navigate(PanelId::from(1), &destination.key(), cx);
+            this.poll_backend();
+            this.active = PanelId::from(0);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let from = window.find("p0-row-0").bounds().center();
+        let to = window.find("p1-row-0").bounds().center();
+        window.drag(from, to, cx);
+    })
+    .unwrap();
+    let done = finish(cx, &view);
+    apply(cx, window, &view, done);
+    assert_eq!(device.mock.names(&inner), ["report.txt"]);
+    assert!(device.mock.names(&source).is_empty(), "a plain drag moves");
+}
+
+/// The documented workaround: server -> PC -> server.
+#[gpui_kit::test]
+fn copying_between_server_folders_through_a_pc_folder_works(cx: &mut TestAppContext) {
+    let _config = isolated_config("server-copy-round-trip");
+    let device = Device::nextcloud();
+    let storage = device.mock.storage_root();
+    let source = device.mock.folder(&storage, "Source");
+    let destination = device.mock.folder(&storage, "Destination");
+    device.mock.file(&source, "report.txt", b"report");
+    let pc = fixture_dir("server-copy-round-trip");
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &source);
+    select(cx, &view, &["report.txt"]);
+    cx.update(|cx| {
+        view.update(cx, |this, _| {
+            let sources = this.panel_selected_portable(PanelId::from(0));
+            this.queue_device_to_pc(sources, pc.to_path_buf(), fs::TransferMode::Copy);
+        });
+    });
+    let done = finish(cx, &view);
+    apply(cx, window, &view, done);
+    assert_eq!(std::fs::read(pc.join("report.txt")).unwrap(), b"report");
+
+    open(cx, window, &view, &destination);
+    cx.update(|cx| {
+        view.update(cx, |this, _| {
+            this.queue_pc_to_device(
+                vec![pc.join("report.txt")],
+                destination.clone(),
+                fs::TransferMode::Copy,
+            );
+        });
+    });
+    let done = finish(cx, &view);
+    apply(cx, window, &view, done);
+    assert_eq!(device.mock.names(&destination), ["report.txt"]);
+    assert_eq!(device.mock.names(&source), ["report.txt"]);
+    let _ = std::fs::remove_dir_all(pc);
 }

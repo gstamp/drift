@@ -12,7 +12,7 @@ use crate::fs::{self, ConflictChoice, ConflictResolution, NameClash, OperationRe
 use crate::portable_devices::{
     PortableBackend, PortableError, PortableErrorKind, PortableItemRef, PortableSession,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -54,7 +54,8 @@ pub(crate) struct TransferResult {
     pub report: OperationReport,
     /// Device sources still to do (device-to-PC), offered for Retry.
     pub retry_items: Vec<PortableSource>,
-    /// New top-level items on the device (PC-to-device), for undo.
+    /// New top-level items on the device (PC-to-device and copies within a
+    /// device), for undo.
     pub created: Vec<(PortableItemRef, String)>,
     /// Device folders whose listings changed.
     pub changed: Vec<PortableItemRef>,
@@ -1194,6 +1195,422 @@ pub(crate) fn move_within_device(
     Outcome::Done(result)
 }
 
+type SourceSessions = HashMap<String, Box<dyn PortableSession>>;
+
+fn source_session<'a>(
+    backend: &dyn PortableBackend,
+    sessions: &'a mut SourceSessions,
+    device_id: &str,
+) -> Result<&'a mut dyn PortableSession, PortableError> {
+    if !sessions.contains_key(device_id) {
+        let session = backend.open(device_id)?;
+        sessions.insert(device_id.to_string(), session);
+    }
+    let Some(session) = sessions.get_mut(device_id) else {
+        return Err(PortableError::other("Could not open the source"));
+    };
+    Ok(session.as_mut())
+}
+
+fn free_temp_name(name: &str, taken: &HashSet<String>) -> String {
+    let mut index = 0u32;
+    loop {
+        let candidate = if index == 0 {
+            format!("{name}{PARTIAL_SUFFIX}")
+        } else {
+            format!("{name}{PARTIAL_SUFFIX}-{index}")
+        };
+        if !taken.contains(&candidate.to_lowercase()) {
+            return candidate;
+        }
+        index += 1;
+    }
+}
+
+fn stream_copy_file(
+    source_session: &mut dyn PortableSession,
+    destination_session: &mut dyn PortableSession,
+    source: &PortableSource,
+    parent: &str,
+    name: &str,
+    meter: &mut Meter<'_, '_>,
+) -> Result<String, ItemError> {
+    let mut reader = source_session.read(&source.item.object_id)?;
+    let mut writer = destination_session.create_file(parent, name, source.size)?;
+    let mut buffer = vec![0u8; reader.chunk_size().min(writer.chunk_size()).max(1)];
+    loop {
+        if meter.control.is_cancelled() {
+            writer.revert();
+            return Err(ItemError::Cancelled);
+        }
+        let count = match reader.read_chunk(&mut buffer) {
+            Ok(count) => count,
+            Err(error) => {
+                writer.revert();
+                return Err(error.into());
+            }
+        };
+        if count == 0 {
+            break;
+        }
+        if let Err(error) = writer.write_chunk(&buffer[..count]) {
+            writer.revert();
+            return Err(error.into());
+        }
+        meter.advance(count as u64);
+    }
+    Ok(writer.commit()?)
+}
+
+fn copy_tree_streamed(
+    source_session: &mut dyn PortableSession,
+    destination_session: &mut dyn PortableSession,
+    node: &Node,
+    parent: &PortableItemRef,
+    name: &str,
+    meter: &mut Meter<'_, '_>,
+) -> Result<PortableItemRef, ItemError> {
+    if !node.source.is_folder {
+        let id = stream_copy_file(
+            source_session,
+            destination_session,
+            &node.source,
+            &parent.object_id,
+            name,
+            meter,
+        )?;
+        return Ok(parent.child(id, name.to_string()));
+    }
+    if meter.control.is_cancelled() {
+        return Err(ItemError::Cancelled);
+    }
+    let folder_id = destination_session.create_folder(&parent.object_id, name)?;
+    let folder = parent.child(folder_id, name.to_string());
+    for child in &node.children {
+        if let Err(error) = copy_tree_streamed(
+            source_session,
+            destination_session,
+            child,
+            &folder,
+            &child.source.item.name,
+            meter,
+        ) {
+            let _ = delete_tree(destination_session, &folder, true);
+            return Err(error);
+        }
+    }
+    Ok(folder)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn streamed_copy_item(
+    backend: &dyn PortableBackend,
+    source_sessions: &mut SourceSessions,
+    destination_session: &mut dyn PortableSession,
+    destination: &PortableItemRef,
+    source: &PortableSource,
+    node: Option<Node>,
+    target_name: &str,
+    meter: &mut Meter<'_, '_>,
+) -> Result<PortableItemRef, ItemError> {
+    let node = match node {
+        Some(node) => node,
+        None => {
+            let session = source_session(backend, source_sessions, &source.item.device_id)?;
+            let walked = walk_device(session, source.clone(), meter.control)?;
+            meter.total = meter.total.saturating_add(walked.bytes());
+            walked
+        }
+    };
+    let session = source_session(backend, source_sessions, &source.item.device_id)?;
+    copy_tree_streamed(
+        session,
+        destination_session,
+        &node,
+        destination,
+        target_name,
+        meter,
+    )
+}
+
+/// Copy items to another folder on the same device or another device.
+/// Same-device backends with a native copy use it (WebDAV COPY); others
+/// stream the bytes through the file operations layer.
+pub(crate) fn copy_within_device(
+    backend: &dyn PortableBackend,
+    items: &[PortableSource],
+    destination: &PortableItemRef,
+    resolution: Option<&ConflictResolution>,
+    control: &Control<'_>,
+) -> Outcome<TransferResult> {
+    let mut result = TransferResult::default();
+    if let Some(source) = items
+        .iter()
+        .find(|source| is_same_or_inside(destination, &source.item))
+    {
+        result.report.operation_error = Some(format!(
+            "{} cannot be copied into itself or one of its own folders",
+            source.item.name
+        ));
+        return Outcome::Done(result);
+    }
+    let mut destination_session = match backend.open(&destination.device_id) {
+        Ok(session) => session,
+        Err(error) => {
+            result.report.operation_error = Some(error.message);
+            return Outcome::Done(result);
+        }
+    };
+    let destination_caps = destination_session.caps();
+    let children = match device_children(destination_session.as_mut(), destination) {
+        Ok(children) => children,
+        Err(error) => {
+            result.report.operation_error = Some(error.message);
+            return Outcome::Done(result);
+        }
+    };
+    let clash_key = |source: &PortableSource| PathBuf::from(source.item.display_path());
+    if resolution.is_none() {
+        let clashes: Vec<NameClash> = items
+            .iter()
+            .filter_map(|source| {
+                find_child(&children, &source.item.name).map(|(_, _, folder)| NameClash {
+                    source: clash_key(source),
+                    existing_is_folder: *folder,
+                })
+            })
+            .collect();
+        if !clashes.is_empty() {
+            return Outcome::Ask(clashes);
+        }
+    }
+    let empty = ConflictResolution::new();
+    let resolution = resolution.unwrap_or(&empty);
+    let mut taken: HashSet<String> = children
+        .iter()
+        .map(|(name, _, _)| name.to_lowercase())
+        .collect();
+    result.changed.push(destination.clone());
+    let mut source_sessions = SourceSessions::new();
+    let mut stream_nodes: Vec<Option<Node>> = (0..items.len()).map(|_| None).collect();
+    let mut prewalk_failures: Vec<Option<String>> = (0..items.len()).map(|_| None).collect();
+    let mut total_stream_bytes = 0u64;
+    let mut native_copy_supported = destination_caps.copy_objects;
+    for (index, source) in items.iter().enumerate() {
+        let native = source.item.device_id == destination.device_id && native_copy_supported;
+        if native {
+            continue;
+        }
+        if control.is_cancelled() {
+            result.report.cancelled = true;
+            result.report.cancelled_items = items.len() - index;
+            return Outcome::Done(result);
+        }
+        let session = match source_session(backend, &mut source_sessions, &source.item.device_id) {
+            Ok(session) => session,
+            Err(error) => {
+                prewalk_failures[index] = Some(format!("{}: {}", source.item.name, error.message));
+                continue;
+            }
+        };
+        match walk_device(session, source.clone(), control) {
+            Ok(node) => {
+                total_stream_bytes = total_stream_bytes.saturating_add(node.bytes());
+                stream_nodes[index] = Some(node);
+            }
+            Err(ItemError::Cancelled) => {
+                result.report.cancelled = true;
+                result.report.cancelled_items = items.len() - index;
+                return Outcome::Done(result);
+            }
+            Err(ItemError::Failed(error)) => {
+                prewalk_failures[index] = Some(format!("{}: {}", source.item.name, error.message));
+            }
+        }
+    }
+    let mut meter = Meter {
+        control,
+        done: 0,
+        total: total_stream_bytes,
+    };
+    let mut replaced_existing: HashSet<String> = HashSet::new();
+    for (index, source) in items.iter().enumerate() {
+        if control.is_cancelled() {
+            result.report.cancelled = true;
+            result.report.cancelled_items += items.len() - index;
+            break;
+        }
+        if let Some(error) = prewalk_failures[index].take() {
+            result.report.failures.push(error);
+            continue;
+        }
+        let existing = find_child(&children, &source.item.name).cloned();
+        let choice = existing.as_ref().map(|_| {
+            resolution
+                .get(&clash_key(source))
+                .copied()
+                .unwrap_or(ConflictChoice::KeepBoth)
+        });
+        let mut final_name = source.item.name.clone();
+        let mut replace_plan: Option<(String, String, bool)> = None;
+        match choice {
+            Some(ConflictChoice::Skip) => {
+                result.report.skipped += 1;
+                continue;
+            }
+            Some(ConflictChoice::Replace) => {
+                if let Some((existing_name, existing_id, existing_folder)) = existing.as_ref() {
+                    if source.item.device_id == destination.device_id
+                        && existing_id == &source.item.object_id
+                    {
+                        result.report.skipped += 1;
+                        continue;
+                    }
+                    if replaced_existing.contains(existing_id) {
+                        final_name =
+                            keep_both_name(&source.item.name, source.is_folder, |candidate| {
+                                taken.contains(&candidate.to_lowercase())
+                            });
+                    } else {
+                        replace_plan =
+                            Some((existing_name.clone(), existing_id.clone(), *existing_folder));
+                    }
+                }
+            }
+            Some(ConflictChoice::KeepBoth) => {
+                final_name = keep_both_name(&source.item.name, source.is_folder, |candidate| {
+                    taken.contains(&candidate.to_lowercase())
+                });
+            }
+            None if taken.contains(&source.item.name.to_lowercase()) => {
+                final_name = keep_both_name(&source.item.name, source.is_folder, |candidate| {
+                    taken.contains(&candidate.to_lowercase())
+                });
+            }
+            None => {}
+        }
+        let temp_name = replace_plan
+            .as_ref()
+            .map(|_| free_temp_name(&source.item.name, &taken));
+        let target_name = temp_name.clone().unwrap_or_else(|| final_name.clone());
+        let same_device = source.item.device_id == destination.device_id;
+        let native = same_device && native_copy_supported;
+        let copied = if native {
+            let copy_result = if target_name == source.item.name {
+                destination_session.copy_object(&source.item.object_id, &destination.object_id)
+            } else {
+                destination_session.copy_object_as(
+                    &source.item.object_id,
+                    &destination.object_id,
+                    &target_name,
+                )
+            };
+            match copy_result {
+                Ok(id) => Ok(destination.child(id, target_name.clone())),
+                Err(error) if error.kind == PortableErrorKind::NotSupported => {
+                    native_copy_supported = false;
+                    let node = stream_nodes[index].take();
+                    streamed_copy_item(
+                        backend,
+                        &mut source_sessions,
+                        destination_session.as_mut(),
+                        destination,
+                        source,
+                        node,
+                        &target_name,
+                        &mut meter,
+                    )
+                }
+                Err(error) => Err(ItemError::from(error)),
+            }
+        } else {
+            let node = stream_nodes[index].take();
+            streamed_copy_item(
+                backend,
+                &mut source_sessions,
+                destination_session.as_mut(),
+                destination,
+                source,
+                node,
+                &target_name,
+                &mut meter,
+            )
+        };
+        let copied = match copied {
+            Ok(copied) => copied,
+            Err(ItemError::Cancelled) => {
+                result.report.cancelled = true;
+                result.report.cancelled_items += items.len() - index;
+                break;
+            }
+            Err(ItemError::Failed(error)) => {
+                result
+                    .report
+                    .failures
+                    .push(format!("{}: {}", source.item.name, error.message));
+                if error.kind == PortableErrorKind::Disconnected {
+                    break;
+                }
+                continue;
+            }
+        };
+        let finished = if let Some((_, existing_id, existing_folder)) = replace_plan {
+            let existing_ref = destination.child(existing_id.clone(), source.item.name.clone());
+            if let Err(error) =
+                delete_tree(destination_session.as_mut(), &existing_ref, existing_folder)
+            {
+                let _ = delete_tree(destination_session.as_mut(), &copied, source.is_folder);
+                result
+                    .report
+                    .failures
+                    .push(format!("{}: {}", source.item.name, error.message));
+                if error.kind == PortableErrorKind::Disconnected {
+                    break;
+                }
+                continue;
+            }
+            match destination_session.rename(&copied.object_id, &final_name) {
+                Ok(id) => {
+                    replaced_existing.insert(existing_id);
+                    Ok(destination.child(id, final_name.clone()))
+                }
+                Err(error) => Err(PortableError::new(
+                    error.kind,
+                    format!(
+                        "{final_name} was copied as {target_name} because the {} could not rename it: {}",
+                        crate::portable_devices::place_word(&destination.device_id),
+                        error.message
+                    ),
+                )),
+            }
+        } else {
+            Ok(copied)
+        };
+        match finished {
+            Ok(_) => {
+                result.report.completed += 1;
+                result
+                    .created
+                    .push((destination.clone(), final_name.clone()));
+                taken.insert(final_name.to_lowercase());
+                if meter.total == 0 {
+                    (control.progress)(result.report.completed as u64, items.len().max(1) as u64);
+                }
+            }
+            Err(error) => {
+                result
+                    .report
+                    .failures
+                    .push(format!("{}: {}", source.item.name, error.message));
+                if error.kind == PortableErrorKind::Disconnected {
+                    break;
+                }
+            }
+        }
+    }
+    Outcome::Done(result)
+}
+
 /// A device change that undo can reverse. Items are found again by folder
 /// and name, because object IDs can change when a phone reconnects.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1342,9 +1759,30 @@ pub(crate) fn apply_change(
 mod tests {
     use super::*;
     use crate::portable_devices::mock::MockBackend;
-    use crate::portable_devices::{DeviceCaps, StorageAccess};
+    use crate::portable_devices::{DeviceCaps, PortableDevice, StorageAccess};
     use std::cell::Cell;
     use std::collections::HashMap;
+
+    struct TwoDevices {
+        first: MockBackend,
+        second: MockBackend,
+    }
+
+    impl PortableBackend for TwoDevices {
+        fn discover(&self) -> Result<Vec<PortableDevice>, PortableError> {
+            let mut devices = self.first.discover()?;
+            devices.extend(self.second.discover()?);
+            Ok(devices)
+        }
+
+        fn open(&self, device_id: &str) -> Result<Box<dyn PortableSession>, PortableError> {
+            if self.first.device().id == device_id {
+                self.first.open(device_id)
+            } else {
+                self.second.open(device_id)
+            }
+        }
+    }
 
     fn quiet() -> (impl Fn() -> bool, impl Fn(u64, u64)) {
         (|| false, |_, _| {})
@@ -1917,6 +2355,7 @@ mod tests {
         let mock = MockBackend::phone();
         mock.set_caps(DeviceCaps {
             move_objects: false,
+            copy_objects: false,
             recursive_delete: false,
         });
         let storage = mock.storage_root();
@@ -2049,6 +2488,7 @@ mod tests {
 
         mock.set_caps(DeviceCaps {
             move_objects: false,
+            copy_objects: false,
             recursive_delete: true,
         });
         let result = done(move_within_device(&mock, &sources, &to, None, &control));
@@ -2058,6 +2498,276 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("cannot move"));
+    }
+
+    #[test]
+    fn copies_within_a_device_keep_the_source_and_record_undo() {
+        let mock = MockBackend::phone();
+        let storage = mock.storage_root();
+        let from = mock.folder(&storage, "Download");
+        let to = mock.folder(&storage, "Pictures");
+        let album = mock.folder(&from, "Album");
+        mock.file(&album, "p.jpg", b"photo");
+        mock.file(&from, "notes.txt", b"notes");
+        let sources = vec![
+            source(&mock, &album),
+            source(&mock, &mock.child(&from, "notes.txt").unwrap()),
+        ];
+        let reported = Cell::new((0, 0));
+        let (cancelled, _) = quiet();
+        let progress = |done, total| reported.set((done, total));
+        let result = done(copy_within_device(
+            &mock,
+            &sources,
+            &to,
+            None,
+            &Control {
+                cancelled: &cancelled,
+                progress: &progress,
+            },
+        ));
+        assert_eq!(result.report.completed, 2, "{:?}", result.report.failures);
+        assert_eq!(reported.get(), (10, 10));
+        assert_eq!(mock.names(&to), ["Album", "notes.txt"]);
+        let copied_album = mock.child(&to, "Album").unwrap();
+        let copied_photo = mock.child(&copied_album, "p.jpg").unwrap();
+        assert_eq!(mock.data(&copied_photo).unwrap(), b"photo");
+        assert_eq!(
+            mock.data(&mock.child(&album, "p.jpg").unwrap()).unwrap(),
+            b"photo"
+        );
+        assert_eq!(
+            result.created,
+            vec![
+                (to.clone(), "Album".to_string()),
+                (to.clone(), "notes.txt".to_string())
+            ]
+        );
+
+        for (parent, name) in result.created {
+            apply_change(&mock, &PortableChange::Created { parent, name }, false).unwrap();
+        }
+        assert!(mock.names(&to).is_empty());
+        assert_eq!(mock.names(&from), ["Album", "notes.txt"]);
+        assert_eq!(mock.names(&album), ["p.jpg"]);
+    }
+
+    #[test]
+    fn copy_clashes_skip_replace_or_keep_both() {
+        let mock = MockBackend::phone();
+        let storage = mock.storage_root();
+        let from = mock.folder(&storage, "Download");
+        let to = mock.folder(&storage, "Pictures");
+        let photo = mock.file(&from, "p.jpg", b"new");
+        mock.file(&to, "p.jpg", b"old");
+        let sources = vec![source(&mock, &photo)];
+        let (cancelled, progress) = quiet();
+        let control = Control {
+            cancelled: &cancelled,
+            progress: &progress,
+        };
+        let Outcome::Ask(clashes) = copy_within_device(&mock, &sources, &to, None, &control) else {
+            panic!("expected a clash");
+        };
+        assert_eq!(clashes.len(), 1);
+        assert_eq!(
+            mock.data(&mock.child(&to, "p.jpg").unwrap()).unwrap(),
+            b"old"
+        );
+
+        let keep_both = HashMap::from([(clashes[0].source.clone(), ConflictChoice::KeepBoth)]);
+        let result = done(copy_within_device(
+            &mock,
+            &sources,
+            &to,
+            Some(&keep_both),
+            &control,
+        ));
+        assert_eq!(result.report.completed, 1);
+        assert_eq!(mock.names(&to), ["p (2).jpg", "p.jpg"]);
+        assert_eq!(
+            mock.data(&mock.child(&to, "p.jpg").unwrap()).unwrap(),
+            b"old"
+        );
+        assert_eq!(
+            mock.data(&mock.child(&to, "p (2).jpg").unwrap()).unwrap(),
+            b"new"
+        );
+        assert!(mock.exists(&photo), "a copy keeps the source");
+
+        let skip = HashMap::from([(clashes[0].source.clone(), ConflictChoice::Skip)]);
+        let result = done(copy_within_device(
+            &mock,
+            &sources,
+            &to,
+            Some(&skip),
+            &control,
+        ));
+        assert_eq!(result.report.skipped, 1);
+        assert_eq!(result.report.completed, 0);
+
+        let replace = HashMap::from([(clashes[0].source.clone(), ConflictChoice::Replace)]);
+        let result = done(copy_within_device(
+            &mock,
+            &sources,
+            &to,
+            Some(&replace),
+            &control,
+        ));
+        assert_eq!(result.report.completed, 1, "{:?}", result.report.failures);
+        assert_eq!(mock.names(&to), ["p (2).jpg", "p.jpg"]);
+        assert_eq!(
+            mock.data(&mock.child(&to, "p.jpg").unwrap()).unwrap(),
+            b"new"
+        );
+        assert!(mock.exists(&photo));
+    }
+
+    #[test]
+    fn cancelling_a_copy_leaves_no_partial_file_and_keeps_the_source() {
+        let mock = MockBackend::phone();
+        let storage = mock.storage_root();
+        let from = mock.folder(&storage, "Download");
+        let to = mock.folder(&storage, "Pictures");
+        let video = mock.file(&from, "video.mp4", &[7u8; 64]);
+        let sources = vec![source(&mock, &video)];
+        let moved = Cell::new(0u64);
+        let cancelled = || moved.get() >= 8;
+        let progress = |done, _| moved.set(done);
+        let result = done(copy_within_device(
+            &mock,
+            &sources,
+            &to,
+            None,
+            &Control {
+                cancelled: &cancelled,
+                progress: &progress,
+            },
+        ));
+        assert!(result.report.cancelled);
+        assert_eq!(result.report.completed, 0);
+        assert_eq!(
+            mock.reverted(),
+            1,
+            "the unfinished destination was reverted"
+        );
+        assert!(mock.names(&to).is_empty());
+        assert!(mock.exists(&video));
+        assert_eq!(mock.data(&video).unwrap(), vec![7u8; 64]);
+    }
+
+    #[test]
+    fn native_copy_paths_are_used_when_the_backend_supports_them() {
+        let mock = MockBackend::nextcloud();
+        mock.set_caps(DeviceCaps {
+            move_objects: true,
+            copy_objects: true,
+            recursive_delete: true,
+        });
+        let storage = mock.storage_root();
+        let from = mock.folder(&storage, "Source");
+        let to = mock.folder(&storage, "Destination");
+        let album = mock.folder(&from, "Album");
+        mock.file(&album, "a.txt", b"alpha");
+        mock.file(&from, "b.txt", b"beta");
+        let sources = vec![
+            source(&mock, &album),
+            source(&mock, &mock.child(&from, "b.txt").unwrap()),
+        ];
+        let (cancelled, progress) = quiet();
+        let result = done(copy_within_device(
+            &mock,
+            &sources,
+            &to,
+            None,
+            &Control {
+                cancelled: &cancelled,
+                progress: &progress,
+            },
+        ));
+        assert_eq!(result.report.completed, 2, "{:?}", result.report.failures);
+        assert_eq!(mock.names(&to), ["Album", "b.txt"]);
+        assert_eq!(mock.names(&from), ["Album", "b.txt"]);
+        assert_eq!(
+            mock.data(
+                &mock
+                    .child(&mock.child(&to, "Album").unwrap(), "a.txt")
+                    .unwrap()
+            )
+            .unwrap(),
+            b"alpha"
+        );
+    }
+
+    #[test]
+    fn copies_between_different_devices_stream_to_the_destination() {
+        let first = MockBackend::phone();
+        let second = MockBackend::nextcloud();
+        let source_storage = first.storage_root();
+        let destination_storage = second.storage_root();
+        let from = first.folder(&source_storage, "Source");
+        let to = second.folder(&destination_storage, "Destination");
+        let album = first.folder(&from, "Album");
+        first.file(&album, "a.txt", b"alpha");
+        let backend = TwoDevices { first, second };
+        let sources = vec![source(&backend.first, &album)];
+        let (cancelled, progress) = quiet();
+        let result = done(copy_within_device(
+            &backend,
+            &sources,
+            &to,
+            None,
+            &Control {
+                cancelled: &cancelled,
+                progress: &progress,
+            },
+        ));
+        assert_eq!(result.report.completed, 1, "{:?}", result.report.failures);
+        assert_eq!(backend.second.names(&to), ["Album"]);
+        let copied = backend.second.child(&to, "Album").unwrap();
+        let copied_file = backend.second.child(&copied, "a.txt").unwrap();
+        assert_eq!(backend.second.data(&copied_file).unwrap(), b"alpha");
+        assert_eq!(backend.first.names(&from), ["Album"], "the source stays");
+    }
+
+    #[test]
+    fn copy_falls_back_to_streaming_when_native_copy_is_not_supported() {
+        let mock = MockBackend::nextcloud();
+        mock.set_caps(DeviceCaps {
+            move_objects: true,
+            copy_objects: true,
+            recursive_delete: true,
+        });
+        mock.set_copy_not_supported(true);
+        let storage = mock.storage_root();
+        let from = mock.folder(&storage, "Source");
+        let to = mock.folder(&storage, "Destination");
+        let album = mock.folder(&from, "Album");
+        mock.file(&album, "a.txt", b"alpha");
+        let note = mock.file(&from, "b.txt", b"beta");
+        let sources = vec![source(&mock, &album), source(&mock, &note)];
+        let reported = Cell::new((0, 0));
+        let (cancelled, _) = quiet();
+        let progress = |done, total| reported.set((done, total));
+        let result = done(copy_within_device(
+            &mock,
+            &sources,
+            &to,
+            None,
+            &Control {
+                cancelled: &cancelled,
+                progress: &progress,
+            },
+        ));
+        assert_eq!(result.report.completed, 2, "{:?}", result.report.failures);
+        assert_eq!(reported.get(), (9, 9));
+        assert_eq!(mock.names(&to), ["Album", "b.txt"]);
+        assert_eq!(mock.names(&from), ["Album", "b.txt"]);
+        let copied = mock.child(&to, "Album").unwrap();
+        assert_eq!(
+            mock.data(&mock.child(&copied, "a.txt").unwrap()).unwrap(),
+            b"alpha"
+        );
     }
 
     #[test]

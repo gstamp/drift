@@ -407,20 +407,28 @@ pub(crate) fn pc_to_device_work(
     completion(backend.as_ref(), result, &verb, retry, history, local)
 }
 
-fn move_within_work(
+fn within_work(
     backend: Arc<dyn PortableBackend>,
     items: Vec<PortableSource>,
     destination: PortableItemRef,
+    mode: fs::TransferMode,
     resolution: Option<fs::ConflictResolution>,
 ) -> file_operations::Completion {
-    let outcome = job_control(|control| {
-        transfer::move_within_device(
+    let outcome = job_control(|control| match mode {
+        fs::TransferMode::Copy => transfer::copy_within_device(
             backend.as_ref(),
             &items,
             &destination,
             resolution.as_ref(),
             control,
-        )
+        ),
+        fs::TransferMode::Move => transfer::move_within_device(
+            backend.as_ref(),
+            &items,
+            &destination,
+            resolution.as_ref(),
+            control,
+        ),
     });
     let result = match outcome {
         Outcome::Ask(clashes) => {
@@ -433,10 +441,11 @@ fn move_within_work(
                 clashes,
                 label,
                 Arc::new(move |answers| {
-                    move_within_work(
+                    within_work(
                         retry_backend.clone(),
                         items.clone(),
                         destination.clone(),
+                        mode,
                         Some(answers),
                     )
                 }),
@@ -445,18 +454,40 @@ fn move_within_work(
         }
         Outcome::Done(result) => result,
     };
-    let moved: Vec<file_history::FileHistoryItem> = result
-        .moved
-        .iter()
-        .cloned()
-        .map(|change| file_history::FileHistoryItem::Portable(Box::new(change)))
-        .collect();
+    let (verb, label, changes): (&str, &str, Vec<file_history::FileHistoryItem>) = match mode {
+        fs::TransferMode::Copy => (
+            "Copied",
+            "Copy",
+            result
+                .created
+                .iter()
+                .map(|(parent, name)| {
+                    file_history::FileHistoryItem::Portable(Box::new(
+                        transfer::PortableChange::Created {
+                            parent: parent.clone(),
+                            name: name.clone(),
+                        },
+                    ))
+                })
+                .collect(),
+        ),
+        fs::TransferMode::Move => (
+            "Moved",
+            "Move",
+            result
+                .moved
+                .iter()
+                .cloned()
+                .map(|change| file_history::FileHistoryItem::Portable(Box::new(change)))
+                .collect(),
+        ),
+    };
     completion(
         backend.as_ref(),
         result,
-        "Moved",
+        verb,
         None,
-        Some(("Move", moved)),
+        Some((label, changes)),
         Vec::new(),
     )
 }
@@ -777,19 +808,13 @@ impl Drift {
         if items.is_empty() {
             return;
         }
-        if mode == fs::TransferMode::Copy {
-            self.chrome.status_message = Some(format!(
-                "Copying within a {} isn't supported. Copy to the PC, or move instead",
-                portable_devices::place_word(&destination.device_id)
-            ));
-            return;
-        }
-        if items
-            .iter()
-            .any(|item| item.item.device_id != destination.device_id)
+        if mode == fs::TransferMode::Move
+            && items
+                .iter()
+                .any(|item| item.item.device_id != destination.device_id)
         {
             self.chrome.status_message = Some(format!(
-                "Items can only move within one {}. Copy them through a PC folder",
+                "Items can only move within one {}. Copy them instead",
                 portable_devices::place_word(&destination.device_id)
             ));
             return;
@@ -798,13 +823,16 @@ impl Drift {
             self.chrome.status_message = Some(message.to_string());
             return;
         }
-        let title = format!("Moving {}", describe(&items));
-        let key = operation_jobs::job_key(("portable-move", &items, &destination));
+        let title = match mode {
+            fs::TransferMode::Copy => format!("Copying {}", describe(&items)),
+            fs::TransferMode::Move => format!("Moving {}", describe(&items)),
+        };
+        let key = operation_jobs::job_key(("portable-within", mode, &items, &destination));
         let detail = format!("to {}", destination.name);
         let panel = self.portable_job_panel(&destination);
         let devices = self.locations.devices.clone();
         self.submit_job(title, detail, panel, Some(key), (&[], false), move || {
-            move_within_work(devices, items, destination, None)
+            within_work(devices, items, destination, mode, None)
         });
     }
 
@@ -1211,6 +1239,28 @@ impl Drift {
         let Some(folder) = self.panel_portable_location(id) else {
             return;
         };
+        self.drop_on_portable_folder(folder, portable, paths, effect);
+    }
+
+    /// A drop onto a folder row inside a device panel. Device items and PC
+    /// paths land in that folder, honoring the copy or move cue.
+    pub(super) fn drop_into_portable_folder(
+        &mut self,
+        folder: PortableItemRef,
+        paths: Vec<PathBuf>,
+        effect: drag_cue::DropEffect,
+    ) {
+        let portable = take_dropped();
+        self.drop_on_portable_folder(folder, portable, paths, effect);
+    }
+
+    fn drop_on_portable_folder(
+        &mut self,
+        folder: PortableItemRef,
+        portable: Vec<PortableSource>,
+        paths: Vec<PathBuf>,
+        effect: drag_cue::DropEffect,
+    ) {
         let mode = match effect {
             drag_cue::DropEffect::Move => fs::TransferMode::Move,
             drag_cue::DropEffect::Copy | drag_cue::DropEffect::Choose => fs::TransferMode::Copy,
@@ -1229,7 +1279,7 @@ impl Drift {
             {
                 return;
             }
-            self.queue_portable_move_within(portable, folder, fs::TransferMode::Move);
+            self.queue_portable_move_within(portable, folder, mode);
         } else if !paths.is_empty() {
             // Dragging in from the PC copies unless Shift asks for a move.
             let mode = if effect == drag_cue::DropEffect::Move
