@@ -65,6 +65,7 @@ mod path_remapping;
 mod platform;
 mod portable_archive;
 mod portable_devices;
+mod portable_search;
 #[cfg(test)]
 mod portable_tests;
 mod portable_transfer;
@@ -1640,8 +1641,11 @@ impl Drift {
         let (directory_poll_tx, directory_poll_rx) = directory_watch::start(clock.clone());
         let (directory_retry_tx, directory_retry_rx) = mpsc::channel();
         let content_index = content_index::new_content_index_worker(SearchIndex::new());
-        let goto_index =
-            goto_index::new_goto_index_worker(SearchIndex::with_limits(500_000, 160_000));
+        let goto_index = goto_index::new_goto_index_worker(
+            SearchIndex::with_limits(500_000, 160_000),
+            devices.clone(),
+        );
+        let portable_search = portable_search::new_portable_search_worker(devices.clone());
         let mut portable_device_worker =
             portable_devices::PortableDeviceWorker::new(devices.clone(), clock.clone());
         portable_device_worker.request_discovery();
@@ -1877,7 +1881,7 @@ impl Drift {
             config_store,
             settings,
             keymap,
-            search_state: state::search::Search::new(content_index, goto_index),
+            search_state: state::search::Search::new(content_index, goto_index, portable_search),
             pending_context_menu: None,
             details_columns_menu_open: None,
             details_horizontal_scroll: Rc::new(RefCell::new(HashMap::new())),

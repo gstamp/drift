@@ -1404,6 +1404,12 @@ impl Drift {
         if changed.is_empty() {
             return false;
         }
+        self.search_state.portable_search.request(
+            crate::portable_search::PortableSearchKey::Configure,
+            crate::portable_search::PortableSearchOp::Clear,
+        );
+        self.search_state.portable_search_configured = None;
+        self.search_state.portable_search_error = None;
         for key in changed {
             let shown = self.panels.values().any(|panel| panel.current == key);
             if shown {

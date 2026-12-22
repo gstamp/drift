@@ -505,11 +505,24 @@ impl Drift {
         let searching =
             self.search_state.query_pending || (!key.query.is_empty() && !result_is_current);
         let scanning = indexing || searching;
+        let portable_error = self
+            .search_state
+            .portable_search_error
+            .as_ref()
+            .filter(|(root, _)| root == &key.root)
+            .map(|(_, message)| message.clone());
         let mut rows: Vec<AnyElement> = Vec::new();
         for (n, (destination, name, is_folder)) in hits.iter().enumerate() {
             let destination = destination.clone();
             let is_folder = *is_folder;
-            let shown = destination.to_string_lossy().into_owned();
+            let shown =
+                if crate::portable_devices::parse_location_key(&destination.to_string_lossy())
+                    .is_some()
+                {
+                    crate::search_ui::location_detail(&destination.to_string_lossy())
+                } else {
+                    destination.to_string_lossy().into_owned()
+                };
             let is_selected = n == selected;
             // Search hits carry no listing metadata, so executables in results
             // are keyed by path alone until a listing supplies their identity.
@@ -544,7 +557,7 @@ impl Drift {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let a = this.active;
                         this.close_search_overlay();
-                        this.panel_reveal_known_path(a, &destination, is_folder, cx);
+                        this.panel_reveal_search_result(a, &destination, is_folder, cx);
                         window.focus(&this.chrome.focus_handle, cx);
                     }))
                     .child(file_shell_icon_el(
@@ -574,13 +587,16 @@ impl Drift {
                     .text_sm()
                     .text_color(text_faint(self.palette))
                     .child(if searching {
-                        "Searching…"
+                        "Searching…".to_string()
                     } else if indexing {
-                        "Indexing folders…"
+                        "Indexing folders…".to_string()
+                    } else if let Some(error) = portable_error {
+                        format!("Can't search this folder: {error}")
                     } else if self.search.text().is_empty() {
                         "Search this folder and its subfolders · add ext:png to filter by type."
+                            .to_string()
                     } else {
-                        "No matches."
+                        "No matches.".to_string()
                     })
                     .into_any_element(),
             );

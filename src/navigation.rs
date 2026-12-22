@@ -235,6 +235,86 @@ impl Drift {
         self.panel_reveal_known_path(id, path, path.is_dir(), cx);
     }
 
+    /// Opens a search or Go-To result, which may be a local path or a
+    /// portable/server item identified by its location key.
+    pub(super) fn panel_reveal_search_result(
+        &mut self,
+        id: PanelId,
+        path: &Path,
+        is_folder: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(item) = portable_devices::parse_location_key(&path.to_string_lossy()) {
+            self.panel_reveal_portable_item(id, &item, is_folder, cx);
+            return;
+        }
+        self.panel_reveal_known_path(id, path, is_folder, cx);
+    }
+
+    pub(super) fn panel_reveal_portable_item(
+        &mut self,
+        id: PanelId,
+        item: &portable_devices::PortableItemRef,
+        is_folder: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if is_folder {
+            self.panel_navigate(id, &item.key(), cx);
+            return;
+        }
+        let Some(parent) = item.parent() else {
+            return;
+        };
+        self.panel_navigate(id, &parent.key(), cx);
+        if let Some((index, location)) = self.panel_named_row(id, &item.name) {
+            if let Some(panel) = self.panels.get_mut(&id) {
+                panel.selection.select_only(location);
+                panel.show_menu = false;
+                panel.pending_selection = None;
+                panel.pending_selection_reveal = true;
+                panel.preview = Some(index);
+            }
+        } else if let Some(panel) = self.panels.get_mut(&id) {
+            panel.pending_selection = Some((item.name.clone(), true));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn apply_pending_portable_selection(&mut self, key: &str) -> bool {
+        let ids: Vec<PanelId> = self
+            .panels
+            .iter()
+            .filter(|(_, panel)| panel.current == key && panel.pending_selection.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        let mut selected_any = false;
+        for id in ids {
+            let Some((name, preview)) = self
+                .panels
+                .get(&id)
+                .and_then(|panel| panel.pending_selection.clone())
+            else {
+                continue;
+            };
+            if let Some((index, location)) = self.panel_named_row(id, &name) {
+                if let Some(panel) = self.panels.get_mut(&id) {
+                    panel.selection.select_only(location);
+                    panel.show_menu = false;
+                    panel.pending_selection = None;
+                    panel.pending_selection_reveal = true;
+                    if preview {
+                        panel.preview = Some(index);
+                    }
+                }
+                selected_any = true;
+            }
+        }
+        if selected_any {
+            self.save_layout();
+        }
+        selected_any
+    }
+
     pub(super) fn panel_reveal_known_path(
         &mut self,
         id: PanelId,

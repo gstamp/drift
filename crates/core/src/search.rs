@@ -24,6 +24,9 @@ pub struct SearchRow {
     pub path: PathBuf,
     pub name: String,
     pub is_folder: bool,
+    /// Text used for ancestor/path matching when `path` is an opaque
+    /// identifier, such as a server location key. `None` uses `path`.
+    pub match_path: Option<String>,
 }
 
 /// One result page plus the total match and index completeness state.
@@ -176,6 +179,18 @@ impl SearchIndex {
         self.show_hidden = show_hidden;
         self.show_system = show_system;
         true
+    }
+
+    /// Replace the index with rows gathered elsewhere, such as a server
+    /// listing. No filesystem walk is started; queries rank these rows the
+    /// same way they rank local ones.
+    pub fn replace_rows(&mut self, rows: Vec<SearchRow>, incomplete: bool) {
+        self.clear();
+        self.index_incomplete = incomplete;
+        for row in rows {
+            self.append_row(row);
+        }
+        self.query_generation = self.query_generation.wrapping_add(1).max(1);
     }
 
     fn start_next(&mut self) {
@@ -499,8 +514,9 @@ impl SearchIndex {
             {
                 continue;
             }
+            let match_path = row.match_path.as_deref().map(std::borrow::Cow::Borrowed);
             let rank = score_match(query, &row.name, normalized_name).or_else(|| {
-                let path = row.path.to_string_lossy();
+                let path = match_path.unwrap_or_else(|| row.path.to_string_lossy());
                 score_match(
                     query,
                     &path,
@@ -569,7 +585,10 @@ impl SearchIndex {
             }
         }
         let normalized_name = (!row.name.is_ascii()).then(|| row.name.to_lowercase());
-        let path_string = row.path.to_string_lossy();
+        let path_string = row
+            .match_path
+            .clone()
+            .unwrap_or_else(|| row.path.to_string_lossy().into_owned());
         let normalized_path = (!path_string.is_ascii()).then(|| path_string.to_lowercase());
         let indexed_name = normalized_name.as_deref().unwrap_or(&row.name);
         let indexed_path = normalized_path.as_deref().unwrap_or(&path_string);
@@ -737,6 +756,7 @@ fn index_folder_streaming(
                 path: item.path(),
                 name,
                 is_folder,
+                match_path: None,
             });
             indexed_rows += 1;
             if is_folder {
@@ -843,6 +863,7 @@ mod tests {
                 path: PathBuf::from(format!("file{index}.txt")),
                 name: format!("file{index}.txt"),
                 is_folder: false,
+                match_path: None,
             }]))
             .unwrap();
         }
@@ -991,6 +1012,7 @@ mod tests {
                 path: PathBuf::from(format!("C:/fixture/file-{number:03}.txt")),
                 name: format!("file-{number:03}.txt"),
                 is_folder: false,
+                match_path: None,
             })
             .collect();
         index.append_rows(&mut rows);
@@ -1017,6 +1039,7 @@ mod tests {
             path: PathBuf::from("C:/fixture/result-one.txt"),
             name: "result-one.txt".into(),
             is_folder: false,
+            match_path: None,
         }];
         index.append_rows(&mut first);
         assert_eq!(index.query("result", None).len(), 1);
@@ -1025,6 +1048,7 @@ mod tests {
             path: PathBuf::from("C:/fixture/result-two.txt"),
             name: "result-two.txt".into(),
             is_folder: false,
+            match_path: None,
         }];
         index.append_rows(&mut second);
         let results = index.query_page("result", None, 0);
@@ -1068,11 +1092,13 @@ mod tests {
                 path: PathBuf::from("C:/fixture/target-folder/notes.md"),
                 name: "notes.md".into(),
                 is_folder: false,
+                match_path: None,
             },
             SearchRow {
                 path: PathBuf::from("C:/fixture/other/target.txt"),
                 name: "target.txt".into(),
                 is_folder: false,
+                match_path: None,
             },
         ];
         index.append_rows(&mut rows);

@@ -209,6 +209,7 @@ fn goto_keeps_same_query_results_visible_across_index_revisions() {
                 path: PathBuf::from(r"C:\matches\danda.txt"),
                 name: "danda.txt".into(),
                 is_folder: false,
+                match_path: None,
             }],
             offset: 0,
             total_matches: 1,
@@ -1154,4 +1155,226 @@ fn go_to_names_the_recycle_bin_in_words(cx: &mut TestAppContext) {
     });
     assert!(labels.iter().any(|l| l == "Recycle Bin"), "{labels:?}");
     assert!(!labels.iter().any(|l| l.contains("$Recycle")), "{labels:?}");
+}
+
+#[gpui_kit::test]
+fn server_folder_search_finds_nested_items_and_reveals_them(cx: &mut TestAppContext) {
+    use std::time::{Duration, Instant};
+
+    let _config = isolated_config("server-content-search");
+    let mock = crate::portable_devices::mock::MockBackend::nextcloud();
+    let root = mock.storage_root();
+    let docs = mock.folder(&root, "Docs");
+    let report = mock.file(&docs, "report.pdf", b"pdf");
+    mock.file(&root, "notes.txt", b"notes");
+    let (window, view) = tab_test_window_with_devices(
+        cx,
+        Box::new(fs::MockBackend::default()),
+        std::sync::Arc::new(mock.clone()),
+    );
+    view.update(cx, |this, cx| {
+        this.panel_navigate(PanelId::from(0), &root.key(), cx);
+        this.search.set_text("report".to_string());
+        this.ensure_search_indexed();
+        let key = this.current_search_query_key();
+        this.search_state.query_key = Some(key.clone());
+        this.start_search_query(key);
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let found = loop {
+        let found = view.update(cx, |this, _| {
+            this.poll_backend();
+            this.current_search_results()
+                .map(|results| results.rows.clone())
+                .unwrap_or_default()
+                .into_iter()
+                .find(|row| row.name == "report.pdf")
+        });
+        if let Some(row) = found {
+            break row;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "server search never found report.pdf"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(found.path.to_string_lossy(), report.key());
+
+    cx.update_window(window, |_, _, cx| {
+        view.update(cx, |this, cx| {
+            this.panel_reveal_search_result(PanelId::from(0), &found.path, false, cx);
+        });
+    })
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let selected = view.update(cx, |this, _| {
+            this.poll_backend();
+            let panel = &this.panels[&PanelId::from(0)];
+            panel.current == docs.key()
+                && panel
+                    .selection
+                    .contains(&crate::model::Location::Portable(report.clone()))
+        });
+        if selected {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "revealing a server search result should open its folder and select it"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[gpui_kit::test]
+fn goto_search_finds_items_in_the_active_server_folder(cx: &mut TestAppContext) {
+    use std::time::{Duration, Instant};
+
+    let _config = isolated_config("server-goto-search");
+    let mock = crate::portable_devices::mock::MockBackend::nextcloud();
+    let root = mock.storage_root();
+    let docs = mock.folder(&root, "Docs");
+    let report = mock.file(&docs, "budget-report.pdf", b"pdf");
+    let (window, view) = tab_test_window_with_devices(
+        cx,
+        Box::new(fs::MockBackend::default()),
+        std::sync::Arc::new(mock.clone()),
+    );
+    view.update(cx, |this, cx| {
+        this.panel_navigate(PanelId::from(0), &root.key(), cx);
+        this.goto_state.query.set_text("budget".to_string());
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let suggestion = loop {
+        let suggestion = view.update(cx, |this, _| {
+            this.poll_backend();
+            this.goto_suggestions()
+                .into_iter()
+                .find(|suggestion| suggestion.label == "budget-report.pdf")
+        });
+        if let Some(suggestion) = suggestion {
+            break suggestion;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Go-To search never suggested a file in the server folder"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(suggestion.path, report.key());
+    assert_eq!(suggestion.detail, "Home cloud/Internal shared storage/Docs");
+
+    // Enter without moving the selection uses the fallback path in
+    // goto_confirm; it must still activate a portable result.
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.goto_state.query.set_text("budget".to_string());
+            this.goto_state.selection_active = false;
+            this.goto_confirm(false, window, cx);
+        });
+    })
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let selected = view.update(cx, |this, _| {
+            this.poll_backend();
+            let panel = &this.panels[&PanelId::from(0)];
+            panel.current == docs.key()
+                && panel
+                    .selection
+                    .contains(&crate::model::Location::Portable(report.clone()))
+        });
+        if selected {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Go-To Enter should reveal the server file"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[gpui_kit::test]
+fn search_open_action_works_on_a_server_panel(cx: &mut TestAppContext) {
+    let _config = isolated_config("server-search-open-action");
+    let mock = crate::portable_devices::mock::MockBackend::nextcloud();
+    let root = mock.storage_root();
+    mock.file(&root, "report.txt", b"report");
+    let (window, view) = tab_test_window_with_devices(
+        cx,
+        Box::new(fs::MockBackend::default()),
+        std::sync::Arc::new(mock.clone()),
+    );
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.panel_navigate(PanelId::from(0), &root.key(), cx);
+            this.run_action("search.open", window, cx);
+        });
+        window.render_frame(cx);
+        let view = view.read(cx);
+        assert!(
+            view.overlays.is(Overlay::Search),
+            "search.open must open search instead of doing nothing on a server panel"
+        );
+        assert!(view
+            .search
+            .input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn revealing_a_server_file_late_in_a_large_listing_keeps_its_pending_selection(
+    cx: &mut TestAppContext,
+) {
+    use std::time::{Duration, Instant};
+
+    let _config = isolated_config("server-reveal-large");
+    let mock = crate::portable_devices::mock::MockBackend::nextcloud();
+    let root = mock.storage_root();
+    let folder = mock.folder(&root, "Large");
+    for index in 0..505 {
+        mock.file(&folder, &format!("item-{index:03}.txt"), b"x");
+    }
+    let target = mock.file(&folder, "zz-target.txt", b"target");
+    let (window, view) = tab_test_window_with_devices(
+        cx,
+        Box::new(fs::MockBackend::default()),
+        std::sync::Arc::new(mock.clone()),
+    );
+    cx.update_window(window, |_, _, cx| {
+        view.update(cx, |this, cx| {
+            this.panel_navigate(PanelId::from(0), &root.key(), cx);
+            this.poll_backend();
+            this.panel_reveal_portable_item(PanelId::from(0), &target, false, cx);
+        });
+    })
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let selected = view.update(cx, |this, _| {
+            this.poll_backend();
+            let panel = &this.panels[&PanelId::from(0)];
+            panel.current == folder.key()
+                && panel
+                    .selection
+                    .contains(&crate::model::Location::Portable(target.clone()))
+        });
+        if selected {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "a file in the second listing chunk should still be revealed"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
