@@ -1,23 +1,119 @@
 name: Release
 
-# Started by a version tag such as v0.2.0, which release-plz pushes when a
-# release PR is merged (or a maintainer pushes by hand for a pre-release).
-# Checks the tag against Cargo.toml, runs the full checks, builds and packages
-# Windows x64, smoke-tests the installer, and attaches the artifacts to the
-# draft GitHub Release that release-plz created. Publishing the draft is a
-# manual step. See CONTRIBUTING.md, "Releasing".
+# Started when Knope Bot's release pull request (knope/release) merges, or
+# manually to rebuild its draft. Knope creates the draft GitHub Release for
+# tag vX.Y.Z with the changelog as its notes; GitHub creates the Git tag only
+# when the draft is published. This workflow checks the draft tag against
+# Cargo.toml, runs the full checks, builds and packages Windows x64,
+# smoke-tests the installer, and attaches the artifacts to the draft.
+# Publishing the draft is the final manual step. See CONTRIBUTING.md, "Releasing".
 
 on:
-  push:
-    tags:
-      - "v*"
+  pull_request:
+    types: [closed]
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  get-tag:
+    name: Find the draft release
+    if: (github.head_ref == 'knope/release' && github.event.pull_request.merged == true) || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.find.outputs.tag }}
+      ref: ${{ steps.find.outputs.ref }}
+    steps:
+      # Only needed to read the released version. The manual dispatch path
+      # discovers the draft first and lets the build job check out its commit.
+      - name: Check out the released commit
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find the draft release
+        id: find
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          set -euo pipefail
+
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            version=$(awk '
+              /^\[package\]/ { in_package = 1; next }
+              /^\[/ { in_package = 0 }
+              in_package && /^version = "/ {
+                gsub(/^version = "/, "")
+                gsub(/"$/, "")
+                print
+                exit
+              }
+            ' Cargo.toml)
+            if [ -z "$version" ]; then
+              echo "Could not read the drift package version from Cargo.toml." >&2
+              exit 1
+            fi
+            tag="v$version"
+            ref="$MERGE_SHA"
+            if [ -z "$ref" ]; then
+              echo "The merged release pull request has no merge commit." >&2
+              exit 1
+            fi
+
+            # Knope Bot handles the merge event too, so the draft may appear a
+            # moment after this job starts. Wait for it before building.
+            is_draft=""
+            for attempt in $(seq 1 24); do
+              if json=$(gh release view "$tag" --json isDraft 2>/dev/null); then
+                if printf '%s' "$json" | grep -q '"isDraft":true'; then
+                  is_draft=true
+                  break
+                fi
+                echo "Release $tag exists but is not a draft. Refusing to rebuild it." >&2
+                exit 1
+              fi
+              sleep 5
+            done
+            if [ "$is_draft" != "true" ]; then
+              echo "Draft release $tag was not found. Check that Knope Bot is installed and that knope.toml still sets assets." >&2
+              exit 1
+            fi
+          else
+            drafts=$(gh release list --limit 100 --json isDraft,tagName --jq '.[] | select(.isDraft) | .tagName' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-(beta|rc)\.[0-9]+)?$' || true)
+            count=$(printf '%s' "$drafts" | grep -c . || true)
+            if [ "$count" -ne 1 ]; then
+              echo "Expected exactly one draft release with a vX.Y.Z tag, found $count: ${drafts:-none}" >&2
+              exit 1
+            fi
+            tag="$drafts"
+            ref=$(gh release view "$tag" --json isDraft,targetCommitish --jq '.targetCommitish')
+            if ! printf '%s' "$ref" | grep -Eq '^[0-9a-f]{40}$'; then
+              ref=$(gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq .sha)
+            fi
+          fi
+
+          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-(beta|rc)\.[0-9]+)?$'; then
+            echo "Tag '$tag' is not a release version like v0.5.0 or v0.5.0-beta.1." >&2
+            exit 1
+          fi
+
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "Releasing $tag from $ref." | tee -a "$GITHUB_STEP_SUMMARY"
+
   release:
     name: Build Windows x64 release
+    needs: get-tag
     runs-on: windows-latest
     # The release environment holds the required reviewer and, later, signing
     # credentials. Without protection rules it is created automatically.
@@ -29,9 +125,10 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - name: Check out the tagged commit
+      - name: Check out the released commit
         uses: actions/checkout@v4
         with:
+          ref: ${{ needs.get-tag.outputs.ref }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -45,10 +142,10 @@ jobs:
 
       - name: Check the tag matches Cargo.toml
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.get-tag.outputs.tag }}
         run: |
           if ($env:TAG -notmatch '^v(?<version>\d+\.\d+\.\d+(?:-(?:beta|rc)\.\d+)?)$') {
-              throw "Tag '$($env:TAG)' is not a release version like v0.2.0 or v0.2.0-beta.1."
+              throw "Tag '$($env:TAG)' is not a release version like v0.5.0 or v0.5.0-beta.1."
           }
           $version = $Matches.version
 
@@ -82,7 +179,7 @@ jobs:
       # registered on the runner.
       - name: Smoke test the installer
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.get-tag.outputs.tag }}
         run: |
           $version = $env:TAG.TrimStart('v')
           $installer = Join-Path $PWD "dist\drift-v$version-windows-x64-setup.exe"
@@ -131,31 +228,24 @@ jobs:
           }
           $lines | Set-Content -LiteralPath (Join-Path dist 'SHA256SUMS.txt') -Encoding ascii
 
-      # release-plz should already have opened the draft release with the
-      # changelog as its notes. If the workflow was started by a hand-pushed tag
-      # instead, create the draft now. Never upload to a published release:
-      # a broken release is replaced by the next patch version.
+      # Knope should already have opened the draft release with the changelog
+      # as its notes. Never create it here, and never upload to a published
+      # release: a broken release is replaced by the next patch version.
       - name: Upload artifacts to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.get-tag.outputs.tag }}
         run: |
           $ErrorActionPreference = 'Continue'
           $releaseJson = gh release view $env:TAG --json isDraft 2>$null
           $viewExit = $LASTEXITCODE
           $ErrorActionPreference = 'Stop'
 
-          if ($viewExit -eq 0) {
-              $isDraft = ($releaseJson | ConvertFrom-Json).isDraft
-              if (-not $isDraft) {
-                  throw "Release $($env:TAG) is already published. Release the next version instead of reusing this one."
-              }
+          if ($viewExit -ne 0) {
+              throw "Draft release for $($env:TAG) was not found. Knope creates it when the release pull request merges."
           }
-          else {
-              $arguments = @('release', 'create', $env:TAG, '--draft', '--title', $env:TAG, '--generate-notes')
-              if ($env:TAG -match '-') { $arguments += '--prerelease' }
-              & gh @arguments
-              if ($LASTEXITCODE -ne 0) { throw "Could not create the draft release for $($env:TAG)." }
+          if (-not ($releaseJson | ConvertFrom-Json).isDraft) {
+              throw "Release $($env:TAG) is already published. Release the next version instead of reusing this one."
           }
 
           $assets = Get-ChildItem -LiteralPath dist -File | ForEach-Object { $_.FullName }

@@ -74,44 +74,59 @@ The installer's optional tasks each pass one `--installer-enable-*` flag to `dri
 
 ## Releasing
 
-A release is a merged bot pull request. [release-plz](https://release-plz.dev) runs on every push to `main` and keeps one release PR open. It bumps the version in `Cargo.toml`, updates `Cargo.lock` and writes the next entry in `CHANGELOG.md`. Merging that PR tags the commit `vX.Y.Z` and opens a draft GitHub Release. The tag starts `.github/workflows/release.yml`, which runs the checks, builds, packages, smoke-tests the installer, and attaches the artifacts to that draft. Publishing the draft is the final manual step.
+Releases are driven by change files and cut by [Knope](https://knope.tech) Bot. Knope Bot watches pull requests, checks that each one is documented, and keeps one release pull request open from `knope/release`. It bumps the version in `Cargo.toml`, updates `Cargo.lock`, writes the next entry in `CHANGELOG.md`, and deletes the change files it consumed. Merging that PR creates a draft GitHub Release with the changelog as its notes. The merge starts `.github/workflows/release.yml`, which waits for the draft, checks its tag against `Cargo.toml`, runs the checks, builds and packages Windows x64, smoke-tests the installer, and attaches the artifacts to the draft. Publishing the draft is the final manual step; GitHub creates the `vX.Y.Z` tag at that point.
+
+### Documenting a change
+
+Add a change file for every pull request that changes something users will see. Knope Bot's failing check includes buttons that create one for a major, minor, or patch change. To make one locally, install Knope (`cargo install knope`) and run:
+
+```powershell
+knope document-change
+```
+
+Follow the prompts, or add `.changeset/<name>.md` by hand:
+
+```markdown
+---
+default: patch
+---
+
+# stop idle redraws from portable device discovery
+```
+
+`default` is the Drift app package. The type is `major`, `minor`, or `patch`; the `#` heading becomes the changelog line. Add paragraphs below the heading for a longer entry with its own subheading.
+
+Knope Bot's check also accepts a Conventional Commit title, so internal pull requests can use `chore:`, `docs:`, `ci:`, or `test:` titles with no change file. That passes the check but does not release: only change files bump the version or add to the changelog (`ignore_conventional_commits = true` in `knope.toml`). Apply the `no-changelog` label to skip the check on an internal PR that has no conventional title.
 
 ### One-time setup
 
 Do this once before the first release.
 
-1. **Create the starting tag.** release-plz counts changes from the latest version tag.
-   ```powershell
-   git tag -a v0.1.0 -m "Drift 0.1.0"
-   git push origin v0.1.0
-   ```
-2. **Let Actions open pull requests.** Settings → Actions → General → Workflow permissions → tick *Allow GitHub Actions to create and approve pull requests*.
-3. **Create the bot token.** A fine-grained personal access token on this repository with *Contents* and *Pull requests* read and write. Save it as `RELEASE_PLZ_TOKEN` under Settings → Secrets and variables → Actions.
-   It cannot be the default `GITHUB_TOKEN`: pull requests opened with that token do not run CI, and tags pushed with it do not start the release build, so nothing would happen.
-4. **Gate the release build.** Settings → Environments → `release` → add yourself as a required reviewer. Settings → Rules → Rulesets → new tag ruleset targeting `v*`, restricting creations, updates and deletions, with the repository admin role as bypass (release-plz pushes tags as you).
+1. **Install Knope Bot.** From the [GitHub Marketplace](https://github.com/marketplace/knope-bot), install Knope Bot for `gstamp/drift` only. It creates the change-file check, the release PR from `knope/release`, and the draft GitHub Release. No personal access token is needed; delete the old `RELEASE_PLZ_TOKEN` secret if it is still set.
+2. **Create the skip label.** Add a `no-changelog` label to the repository (Issues → Labels). Its name must match `bot.checks.skip_labels` in `knope.toml`.
+3. **Gate the release build.** Settings → Environments → `release` → add yourself as a required reviewer. Settings → Rules → Rulesets → keep the tag ruleset targeting `v*`, restricting creations, updates and deletions, with the repository admin role as bypass. Knope creates only a draft release; the tag is created when you publish the draft, which your admin role allows.
 
 ### Versioning
 
-release-plz reads the next version from the Conventional Commit subjects merged since the last tag. With squash merges, that is the PR title. Only `fix`, `feat` and breaking commits open a release PR (`release_commits` in `release-plz.toml`); other types wait for the next release-worthy commit.
+Knope reads the next version from the change files merged since the last release. While Drift is on `0.x`, `major` bumps the middle number and both `minor` and `patch` bump the last number.
 
-| Commit subject starts with | Bump | Example |
-| --- | --- | --- |
-| `fix:` | patch | `0.4.0` → `0.4.1` |
-| `feat:` | minor | `0.4.0` → `0.5.0` |
-| `feat!:` or a `BREAKING CHANGE:` footer | major (minor while on `0.x`) | `0.4.0` → `1.0.0` (`0.4.0` → `0.5.0` before 1.0) |
-| `docs:`, `chore:`, `refactor:`, `test:`, `ci:` | no release | |
+| Change file type | Changelog section | Bump | Example |
+| --- | --- | --- | --- |
+| `major` | Breaking Changes | minor on `0.x` | `0.4.0` → `0.5.0` |
+| `minor` | Added | patch on `0.x` | `0.4.0` → `0.4.1` |
+| `patch` | Fixed | patch | `0.4.0` → `0.4.1` |
 
-While on `0.x`, both `feat:` and breaking changes bump the minor version (`features_always_increment_minor` in `release-plz.toml`). A release that changes the settings or session format still needs a migration; the version number alone does not protect saved layouts.
+The release PR shows the resulting version before anything is released. With no `major` change file pending, new features and fixes share the next patch number. A release that changes the settings or session format still needs a migration; the version number alone does not protect saved layouts.
 
 ### Cutting a release
 
 1. Check `main` is green.
-2. Wait for the release PR titled `chore: release ...` to appear after your last merge to `main`.
-3. Review it: the version fits the changes, the changelog reads well, and `Cargo.lock` is in the diff.
+2. Wait for the release PR titled `chore: release vX.Y.Z` from `knope/release` to appear after your last merge to `main`.
+3. Review it: the version fits the change files, the changelog reads well, and `Cargo.lock` is in the diff. If a line or bump is wrong, fix the change file on `main` in a follow-up pull request and Knope Bot updates the release PR. Never push to the release PR branch.
 4. Merge with **Create a merge commit**. Do not squash the release PR.
-5. The tag and draft release appear, and the Release workflow runs for 10–30 minutes (the first run is slowest). Approve the `release` environment deployment if it asks.
+5. Knope Bot creates the draft release. The Release workflow runs for 10–30 minutes (the first run is slowest). Approve the `release` environment deployment if it asks.
 6. Download the installer from the draft and test it (below).
-7. Publish the draft. That makes it the latest public release.
+7. Publish the draft. That creates the `vX.Y.Z` tag and makes it the latest public release.
 
 ### Testing a draft
 
@@ -123,18 +138,20 @@ While on `0.x`, both `feat:` and breaking changes bump the minor version (`featu
 
 ### Pre-releases
 
-Not automated yet. To ship one, set the version to `0.5.0-beta.1` in a hand-written PR and merge it. The release job tags that version and opens the draft marked as a pre-release (`git_release_type = "auto"`). Check the following release PR's version carefully: release-plz's pre-release version handling is limited.
+Not automated yet. Knope Bot cuts the next stable release from the pending change files. Do not set a pre-release version in `Cargo.toml` by hand: Knope derives the release version from the change files, so a manually added suffix would not match the release PR.
 
 ### Hotfixes and recovery
 
 | Situation | Action |
 | --- | --- |
-| Release PR has the wrong version | Close it. Add a commit with the right prefix and let it reopen. Never push to its branch. |
-| Build fails after the tag exists | Fix forward and release the next patch. Do not move or delete the tag. |
-| Draft is broken, nothing published | Delete the draft. The tag stays. Fix and release a patch. |
+| Release PR has the wrong version or changelog | Change the change files on `main` in a follow-up pull request (the type sets the bump, the text sets the entry) and let Knope Bot update the release PR. Never push to `knope/release`. |
+| Draft release has the wrong notes | Edit the draft on GitHub before publishing. Fix `CHANGELOG.md` in the release PR if it has not merged yet. |
+| Draft release was not created after the release PR merged | Check Knope Bot's installation and that `knope.toml` still sets `assets`; a non-empty `assets` entry is what makes Knope create a draft. If it never appears, create a draft release on GitHub for the version in `Cargo.toml` with the changelog entry as its notes, then run the Release workflow manually. |
+| Build fails after the release PR merges | The release is still an unpublished draft and the tag does not exist yet. Fix the failure and re-run the Release workflow; if the app itself is broken, delete the draft, fix forward, and release the next patch. |
+| Draft is broken, nothing published | Delete the draft. Fix and release the next patch. |
 | Published and broken | Mark it as a pre-release, then ship a patch. Never edit a published release's assets. |
-| Tag pushed, build did not start | The tag was not pushed with `RELEASE_PLZ_TOKEN`. |
-| No release PR appeared | Check the Release PR workflow run and `RELEASE_PLZ_TOKEN`. Also check there were release-worthy commits since the last tag. |
+| No release PR appeared | Check Knope Bot is installed on the repository and that `knope.toml` enables `bot.releases`. Check there is at least one `.changeset/*.md` file on `main` besides `.gitkeep`. |
+| Release PR merged but the Release workflow did not start | Start it from Actions → Release → Run workflow. It finds the single draft release and builds it. |
 
 Never reuse or move a version number. A bad release is replaced by the next patch.
 
@@ -188,7 +205,7 @@ Releases are not code-signed yet, so Windows shows an unknown publisher warning.
 
 - `build.rs` compiles `assets/drift.rc` into the executable and checks icon coverage. `assets/` holds the app icons and cloud-provider icons.
 - `installer/drift.iss` is the Inno Setup script. `scripts/` holds the check, build, and packaging scripts.
-- `release-plz.toml` configures the release bot. `.github/workflows/` holds CI, the release PR workflow, and the tag-triggered Windows release build.
+- `knope.toml` configures Knope Bot and the release package; `.changeset/` holds pending change files. `.github/workflows/` holds CI and the Windows release build.
 - `fixtures/settings_current.json` is a settings fixture that the tests load.
 - `docs/features/` holds the feature trackers.
 - `vendor/gpui-pre-windows/` is a local patch of the GPUI Windows backend. Read its `DRIFT_PATCHES.md` before changing it.

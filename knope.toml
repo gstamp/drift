@@ -1,0 +1,43 @@
+# Release configuration for Knope (https://knope.tech) and Knope Bot.
+# The release process is described in CONTRIBUTING.md, "Releasing".
+#
+# Knope Bot enforces that pull requests document their changes, keeps one
+# release pull request open with the next version and changelog, and creates a
+# draft GitHub Release when that pull request merges. Only change files under
+# .changeset drive releases; commit messages are not parsed.
+
+[package]
+# Drift is the app. crates/core (drift-core) is internal and not released, so it
+# is deliberately not listed here and keeps its own version.
+versioned_files = ["Cargo.toml", "Cargo.lock"]
+changelog = "CHANGELOG.md"
+
+# A non-empty assets list makes Knope Bot create a draft release instead of
+# publishing it. release.yml builds the installers and uploads them to that
+# draft; publishing the draft is a manual step. The bot does not read the glob.
+assets = "dist/*"
+
+# Keep the section names the changelog already uses. Types are change-file
+# bump levels: major is breaking, minor is added, patch is fixed.
+extra_changelog_sections = [
+    { name = "Breaking Changes", types = ["major"] },
+    { name = "Added", types = ["minor"] },
+    { name = "Fixed", types = ["patch"] },
+]
+
+[changes]
+# Releases come from change files in .changeset only; conventional commits do
+# not bump versions or add changelog entries.
+ignore_conventional_commits = true
+
+[github]
+owner = "gstamp"
+repo = "drift"
+
+[bot.releases]
+enabled = true
+pull_request.title = "chore: release v$version"
+
+[bot.checks]
+# Pull requests carrying this label skip the "changes must be documented" check.
+skip_labels = ["no-changelog"]
