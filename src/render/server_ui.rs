@@ -158,6 +158,87 @@ fn waiting_beacon(palette: config::Resolved) -> AnyElement {
 }
 
 impl Drift {
+    pub(super) fn server_properties_el(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let properties = self.servers.properties.clone()?;
+        let palette = self.palette;
+        let rows = properties
+            .rows
+            .into_iter()
+            .map(|(label, value)| {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .w(px(104.0))
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(text_dim(palette))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_sm()
+                            .text_color(text_main(palette))
+                            .child(value),
+                    )
+            })
+            .collect::<Vec<_>>();
+        let dialog = modal_dialog::card("server-properties-dialog", 460.0, cx, palette)
+            .test_support()
+            .child(modal_dialog::header(
+                properties.title,
+                Some(&properties.subtitle),
+                palette,
+            ))
+            .child(
+                div()
+                    .px_4()
+                    .pb_3()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .children(rows),
+            )
+            .child(
+                modal_dialog::footer(palette).child(
+                    modal_dialog::button(
+                        "server-properties-close",
+                        "Close",
+                        true,
+                        true,
+                        |this, window, cx| {
+                            this.close_overlay_if(Overlay::ServerProperties);
+                            window.focus(&this.chrome.focus_handle, cx);
+                            cx.notify();
+                        },
+                        cx,
+                        palette,
+                    )
+                    .test_support(),
+                ),
+            );
+        Some(
+            modal_dialog::backdrop(
+                "server-properties-backdrop",
+                |this, window, cx| {
+                    this.close_overlay_if(Overlay::ServerProperties);
+                    window.focus(&this.chrome.focus_handle, cx);
+                    cx.notify();
+                },
+                cx,
+            )
+            .test_support()
+            .child(dialog)
+            .into_any_element(),
+        )
+    }
+
     pub(super) fn server_dialog_el(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let palette = self.palette;
         let dialog = self.servers.dialog.as_ref()?;

@@ -3,17 +3,26 @@ use super::*;
 impl Drift {
     pub(super) fn name_prompt_strip(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let label = match self.rename.prompt {
-            Some(NamePrompt::Rename { .. } | NamePrompt::PortableRename(_)) => "Rename item",
+            Some(
+                NamePrompt::Rename { .. }
+                | NamePrompt::PortableRename(_)
+                | NamePrompt::PortableRenameSequence { .. },
+            ) => "Rename item",
             Some(NamePrompt::NewFolder(_) | NamePrompt::PortableNewFolder(_)) => "Create folder",
-            Some(NamePrompt::NewFile(_)) => "Create file",
+            Some(NamePrompt::NewFile(_) | NamePrompt::PortableNewFile(_)) => "Create file",
             None => "Name",
         };
         let action = match self.rename.prompt {
-            Some(NamePrompt::Rename { .. } | NamePrompt::PortableRename(_)) => "Rename",
+            Some(
+                NamePrompt::Rename { .. }
+                | NamePrompt::PortableRename(_)
+                | NamePrompt::PortableRenameSequence { .. },
+            ) => "Rename",
             Some(
                 NamePrompt::NewFolder(_)
                 | NamePrompt::NewFile(_)
-                | NamePrompt::PortableNewFolder(_),
+                | NamePrompt::PortableNewFolder(_)
+                | NamePrompt::PortableNewFile(_),
             ) => "Create",
             None => "Apply",
         };
@@ -122,19 +131,44 @@ impl Drift {
             add_date: self.rename.use_date,
             add_id: self.rename.use_id,
         };
-        let plan = crate::rename::RenamePlan::build(&sel, &dir, &rule);
+        let portable = self.panel_portable_location(active).is_some();
+        let (pairs, conflicts, missing_dates, unchanged) = if portable {
+            let plan = self.portable_rename_plan(active, &rule).unwrap_or_default();
+            (
+                plan.ops
+                    .iter()
+                    .map(|op| (op.from.clone(), op.to.clone()))
+                    .collect::<Vec<_>>(),
+                plan.conflicts.len(),
+                plan.missing_dates,
+                plan.unchanged,
+            )
+        } else {
+            let plan = crate::rename::RenamePlan::build(&sel, &dir, &rule);
+            (
+                plan.ops
+                    .iter()
+                    .map(|(from, to)| {
+                        (
+                            from.strip_prefix(&dir)
+                                .unwrap_or(from)
+                                .to_string_lossy()
+                                .into_owned(),
+                            to.strip_prefix(&dir)
+                                .unwrap_or(to)
+                                .to_string_lossy()
+                                .into_owned(),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+                plan.conflicts.len(),
+                plan.missing_dates,
+                plan.unchanged,
+            )
+        };
         let mut previews: Vec<AnyElement> = Vec::new();
-        for (n, (from, to)) in plan.ops.iter().take(8).enumerate() {
-            let old = from
-                .strip_prefix(&dir)
-                .unwrap_or(from)
-                .to_string_lossy()
-                .into_owned();
-            let new = to
-                .strip_prefix(&dir)
-                .unwrap_or(to)
-                .to_string_lossy()
-                .into_owned();
+        for (n, (old, new)) in pairs.iter().take(8).enumerate() {
+            let (old, new) = (old.clone(), new.clone());
             previews.push(
                 div()
                     .id(SharedString::from(format!("ren-{n}")))
@@ -169,9 +203,9 @@ impl Drift {
                     .text_color(text_faint(self.palette))
                     .child(if sel.is_empty() {
                         "Select items, then type a pattern."
-                    } else if !plan.conflicts.is_empty() {
+                    } else if conflicts > 0 {
                         "Some target names are invalid or already in use."
-                    } else if plan.missing_dates > 0 {
+                    } else if missing_dates > 0 {
                         "Some selected items do not have a modified date."
                     } else {
                         "No names would change."
@@ -179,14 +213,13 @@ impl Drift {
                     .into_any_element(),
             );
         }
-        let extra = plan.ops.len().saturating_sub(8);
-        let can_rename =
-            !plan.ops.is_empty() && plan.conflicts.is_empty() && plan.missing_dates == 0;
-        let rename_label = if !plan.conflicts.is_empty() {
+        let extra = pairs.len().saturating_sub(8);
+        let can_rename = !pairs.is_empty() && conflicts == 0 && missing_dates == 0;
+        let rename_label = if conflicts > 0 {
             "Check names"
-        } else if plan.missing_dates > 0 {
+        } else if missing_dates > 0 {
             "Check dates"
-        } else if plan.ops.is_empty() {
+        } else if pairs.is_empty() {
             "No changes"
         } else {
             "Rename"
@@ -286,37 +319,34 @@ impl Drift {
                     .child("Preview"),
             )
             .child(div().flex().flex_col().gap_1().children(previews))
-            .child(if !plan.conflicts.is_empty() {
+            .child(if conflicts > 0 {
                 div()
                     .px_3()
                     .py_1()
                     .text_xs()
                     .text_color(text_dim(self.palette))
                     .child(format!(
-                        "{} invalid or conflicting target name(s); adjust the pattern.",
-                        plan.conflicts.len()
+                        "{conflicts} invalid or conflicting target name(s); adjust the pattern."
                     ))
                     .into_any_element()
-            } else if plan.missing_dates > 0 {
+            } else if missing_dates > 0 {
                 div()
                     .px_3()
                     .py_1()
                     .text_xs()
                     .text_color(text_dim(self.palette))
                     .child(format!(
-                        "{} selected item(s) have no modified date.",
-                        plan.missing_dates
+                        "{missing_dates} selected item(s) have no modified date."
                     ))
                     .into_any_element()
-            } else if plan.unchanged > 0 {
+            } else if unchanged > 0 {
                 div()
                     .px_3()
                     .py_1()
                     .text_xs()
                     .text_color(text_dim(self.palette))
                     .child(format!(
-                        "{} selected item(s) already have their target names.",
-                        plan.unchanged
+                        "{unchanged} selected item(s) already have their target names."
                     ))
                     .into_any_element()
             } else {

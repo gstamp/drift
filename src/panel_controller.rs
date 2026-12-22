@@ -736,6 +736,20 @@ impl Drift {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let portable_selected = self.panel_selected_portable(id);
+        if !portable_selected.is_empty() {
+            let single_selected_folder =
+                portable_selected.len() == 1 && portable_selected[0].is_folder;
+            self.show_file_context_menu(
+                id,
+                Vec::new(),
+                single_selected_folder,
+                position,
+                window,
+                cx,
+            );
+            return;
+        }
         let selected_rows = self.panel_selected_rows(id);
         let single_selected_folder = selected_rows.len() == 1
             && selected_rows

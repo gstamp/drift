@@ -27,7 +27,7 @@ pub(crate) struct Control<'a> {
 }
 
 impl Control<'_> {
-    fn is_cancelled(&self) -> bool {
+    pub(crate) fn is_cancelled(&self) -> bool {
         (self.cancelled)()
     }
 }
@@ -61,6 +61,10 @@ pub(crate) struct TransferResult {
     pub changed: Vec<PortableItemRef>,
     /// Moves within or between devices, as undo records them.
     pub moved: Vec<PortableChange>,
+    /// Name of a zip archive created by this operation, if any.
+    pub archive_name: Option<String>,
+    /// Files written into a created zip archive.
+    pub archive_files: usize,
 }
 
 enum ItemError {
@@ -140,6 +144,34 @@ pub(crate) fn keep_both_name(name: &str, is_folder: bool, taken: impl Fn(&str) -
         .map(|index| format!("{stem} ({index}){suffix}"))
         .find(|candidate| !taken(candidate))
         .unwrap_or_else(|| name.to_string())
+}
+
+/// `report - Copy.txt`, then `report - Copy (1).txt`: the name Duplicate gives
+/// an item in `taken`, reserving the chosen name in `taken`.
+fn duplicate_copy_name(name: &str, is_folder: bool, taken: &mut HashSet<String>) -> String {
+    if taken.insert(name.to_lowercase()) {
+        return name.to_string();
+    }
+    let stem = if is_folder { name } else { fs::stem_of(name) };
+    let extension = if is_folder { "" } else { fs::ext_of(name) };
+    let suffix = if extension.is_empty() {
+        String::new()
+    } else {
+        format!(".{extension}")
+    };
+    let first = format!("{stem} - Copy{suffix}");
+    let mut index = 1u64;
+    loop {
+        let candidate = if index == 1 {
+            first.clone()
+        } else {
+            format!("{stem} - Copy ({}){suffix}", index - 1)
+        };
+        if taken.insert(candidate.to_lowercase()) {
+            return candidate;
+        }
+        index += 1;
+    }
 }
 
 fn partial_path(target: &Path) -> PathBuf {
@@ -1038,14 +1070,10 @@ pub(crate) fn rename_item(
     Ok(parent.child(renamed, new_name))
 }
 
-/// Create a folder on the device.
-pub(crate) fn create_folder(
-    backend: &dyn PortableBackend,
+fn check_writable(
+    session: &mut dyn PortableSession,
     parent: &PortableItemRef,
-    name: &str,
-) -> Result<PortableItemRef, PortableError> {
-    let name = check_new_name(name)?;
-    let mut session = backend.open(&parent.device_id)?;
+) -> Result<(), PortableError> {
     if let Some(storage) = parent.storage() {
         if let Ok(info) = session.storage_info(&storage.object_id) {
             if !info.can_write() {
@@ -1056,15 +1084,272 @@ pub(crate) fn create_folder(
             }
         }
     }
-    let children = device_children(session.as_mut(), parent)?;
+    Ok(())
+}
+
+fn check_new_child(
+    session: &mut dyn PortableSession,
+    parent: &PortableItemRef,
+    name: &str,
+) -> Result<(), PortableError> {
+    let children = device_children(session, parent)?;
     if let Some((existing, _, _)) = find_child(&children, name) {
         return Err(PortableError::other(format!(
             "{existing} already exists in {}",
             parent.name
         )));
     }
+    Ok(())
+}
+
+/// Create a folder on the device.
+pub(crate) fn create_folder(
+    backend: &dyn PortableBackend,
+    parent: &PortableItemRef,
+    name: &str,
+) -> Result<PortableItemRef, PortableError> {
+    let name = check_new_name(name)?;
+    let mut session = backend.open(&parent.device_id)?;
+    check_writable(session.as_mut(), parent)?;
+    check_new_child(session.as_mut(), parent, name)?;
     let id = session.create_folder(&parent.object_id, name)?;
     Ok(parent.child(id, name))
+}
+
+/// Create an empty file in a device or server folder.
+pub(crate) fn create_empty_file(
+    backend: &dyn PortableBackend,
+    parent: &PortableItemRef,
+    name: &str,
+) -> Result<PortableItemRef, PortableError> {
+    let name = check_new_name(name)?;
+    let mut session = backend.open(&parent.device_id)?;
+    check_writable(session.as_mut(), parent)?;
+    check_new_child(session.as_mut(), parent, name)?;
+    let writer = session.create_file(&parent.object_id, name, 0)?;
+    let id = writer.commit()?;
+    Ok(parent.child(id, name))
+}
+
+/// One selected item for a batch rename on a device or server folder.
+#[derive(Clone, Debug)]
+pub(crate) struct PortableRenameCandidate {
+    pub item: PortableItemRef,
+    pub is_folder: bool,
+    pub mord: u64,
+}
+
+/// One planned rename on a device or server folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PortableRenameOp {
+    pub item: PortableItemRef,
+    pub is_folder: bool,
+    pub from: String,
+    pub to: String,
+}
+
+/// Dry-run result for a batch rename of device or server items.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PortableRenamePlan {
+    pub ops: Vec<PortableRenameOp>,
+    pub conflicts: Vec<(String, String)>,
+    pub unchanged: usize,
+    pub missing_dates: usize,
+}
+
+/// Build new names for selected device or server items without changing them.
+/// `existing_names` lists each parent folder's children, keyed by parent key.
+pub(crate) fn plan_rename(
+    candidates: &[PortableRenameCandidate],
+    existing_names: &HashMap<String, Vec<String>>,
+    rule: &crate::rename::RenameRule,
+) -> PortableRenamePlan {
+    let mut plan = PortableRenamePlan::default();
+    let existing: HashMap<String, HashSet<String>> = existing_names
+        .iter()
+        .map(|(parent, names)| {
+            (
+                parent.clone(),
+                names.iter().map(|name| name.to_lowercase()).collect(),
+            )
+        })
+        .collect();
+    let mut targets: HashSet<(String, String)> = HashSet::new();
+    let mut seq = 1u32;
+    for candidate in candidates {
+        let name = candidate.item.name.clone();
+        let mut next = if candidate.is_folder {
+            if rule.find.is_empty() {
+                name.clone()
+            } else {
+                name.replace(rule.find.as_str(), rule.replace_with.as_str())
+            }
+        } else {
+            let stem = fs::stem_of(&name);
+            if rule.find.is_empty() {
+                stem.to_string()
+            } else {
+                stem.replace(rule.find.as_str(), rule.replace_with.as_str())
+            }
+        };
+        if rule.add_date {
+            if candidate.mord == 0 {
+                plan.missing_dates += 1;
+                continue;
+            }
+            let modified = fs::format_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(candidate.mord),
+            )
+            .0;
+            let date = modified.split_whitespace().next().unwrap_or("");
+            let mut parts = date.split('/');
+            let (Some(day), Some(month), Some(year)) = (parts.next(), parts.next(), parts.next())
+            else {
+                plan.missing_dates += 1;
+                continue;
+            };
+            if parts.next().is_some() {
+                plan.missing_dates += 1;
+                continue;
+            }
+            next.push_str(year);
+            next.push_str(month);
+            next.push_str(day);
+        }
+        if rule.add_id {
+            next.push_str(&format!("-{seq:04}"));
+            seq += 1;
+        }
+        let ext = if candidate.is_folder {
+            ""
+        } else {
+            fs::ext_of(&name)
+        };
+        if !ext.is_empty() {
+            next.push('.');
+            next.push_str(ext);
+        }
+        if next == name {
+            plan.unchanged += 1;
+            continue;
+        }
+        let parent_key = candidate
+            .item
+            .parent()
+            .map(|parent| parent.key())
+            .unwrap_or_default();
+        let target_key = next.to_lowercase();
+        let same_item_case_change = next.eq_ignore_ascii_case(&name);
+        let occupied = existing
+            .get(&parent_key)
+            .is_some_and(|names| names.contains(&target_key) && !same_item_case_change);
+        if fs::validate_file_name(&next).is_err()
+            || !targets.insert((parent_key, target_key))
+            || occupied
+        {
+            plan.conflicts.push((name, next));
+            continue;
+        }
+        plan.ops.push(PortableRenameOp {
+            item: candidate.item.clone(),
+            is_folder: candidate.is_folder,
+            from: name,
+            to: next,
+        });
+    }
+    plan
+}
+
+/// Outcome of committing a portable batch rename.
+pub(crate) struct PortableRenameCommit {
+    pub report: crate::rename::RenameCommitReport,
+    /// Renames that remain applied after any rollback attempt.
+    pub applied: Vec<PortableRenameOp>,
+}
+
+/// Run the planned renames, rolling earlier ones back if a later one fails.
+pub(crate) fn commit_rename_plan(
+    backend: &dyn PortableBackend,
+    plan: &PortableRenamePlan,
+) -> PortableRenameCommit {
+    let mut report = crate::rename::RenameCommitReport::default();
+    let Some(first) = plan.ops.first() else {
+        return PortableRenameCommit {
+            report,
+            applied: Vec::new(),
+        };
+    };
+    let display = |op: &PortableRenameOp, name: &str| {
+        op.item.parent().map_or_else(
+            || PathBuf::from(name),
+            |parent| PathBuf::from(parent.display_path()).join(name),
+        )
+    };
+    let mut session = match backend.open(&first.item.device_id) {
+        Ok(session) => session,
+        Err(error) => {
+            report.failures.push(error.message);
+            report
+                .not_attempted_paths
+                .extend(plan.ops.iter().map(|op| display(op, &op.from)));
+            return PortableRenameCommit {
+                report,
+                applied: Vec::new(),
+            };
+        }
+    };
+    let mut applied: Vec<(PortableRenameOp, String)> = Vec::new();
+    for (index, op) in plan.ops.iter().enumerate() {
+        match session.rename(&op.item.object_id, &op.to) {
+            Ok(new_id) => applied.push((op.clone(), new_id)),
+            Err(error) => {
+                report.failures.push(format!(
+                    "{}: {}",
+                    display(op, &op.from).display(),
+                    error.message
+                ));
+                report
+                    .not_attempted_paths
+                    .extend(plan.ops[index + 1..].iter().map(|op| display(op, &op.from)));
+                break;
+            }
+        }
+    }
+    if report.failures.is_empty() {
+        report.completed = applied.len();
+        report
+            .completed_paths
+            .extend(applied.iter().map(|(op, _)| display(op, &op.to)));
+        return PortableRenameCommit {
+            report,
+            applied: applied.into_iter().map(|(op, _)| op).collect(),
+        };
+    }
+    let mut still_applied = Vec::new();
+    for (op, new_id) in applied.into_iter().rev() {
+        match session.rename(&new_id, &op.from) {
+            Ok(_) => {
+                report.rolled_back += 1;
+                report.restored_paths.push(display(&op, &op.from));
+            }
+            Err(error) => {
+                report.completed += 1;
+                report.completed_paths.push(display(&op, &op.to));
+                report.failures.push(format!(
+                    "Could not roll back {} to {}: {}",
+                    display(&op, &op.to).display(),
+                    display(&op, &op.from).display(),
+                    error.message
+                ));
+                still_applied.push(op);
+            }
+        }
+    }
+    still_applied.reverse();
+    PortableRenameCommit {
+        report,
+        applied: still_applied,
+    }
 }
 
 /// Move items to another folder on the same device or another device.
@@ -1101,6 +1386,7 @@ pub(crate) fn move_within_device(
             fs::TransferMode::Move,
             resolution,
             control,
+            false,
         );
     }
     let mut result = TransferResult::default();
@@ -1517,6 +1803,25 @@ pub(crate) fn copy_within_device(
         fs::TransferMode::Copy,
         resolution,
         control,
+        false,
+    )
+}
+
+/// Duplicate items beside their originals, giving copies Explorer-style names.
+pub(crate) fn duplicate_within_device(
+    backend: &dyn PortableBackend,
+    items: &[PortableSource],
+    destination: &PortableItemRef,
+    control: &Control<'_>,
+) -> Outcome<TransferResult> {
+    transfer_within(
+        backend,
+        items,
+        destination,
+        fs::TransferMode::Copy,
+        None,
+        control,
+        true,
     )
 }
 
@@ -1529,6 +1834,7 @@ fn transfer_within(
     mode: fs::TransferMode,
     resolution: Option<&ConflictResolution>,
     control: &Control<'_>,
+    duplicate: bool,
 ) -> Outcome<TransferResult> {
     let mut result = TransferResult::default();
     if let Some(source) = items
@@ -1566,7 +1872,7 @@ fn transfer_within(
         }
     };
     let clash_key = |source: &PortableSource| PathBuf::from(source.item.display_path());
-    if resolution.is_none() {
+    if !duplicate && resolution.is_none() {
         let clashes: Vec<NameClash> = items
             .iter()
             .filter(|source| !already_there(source))
@@ -1595,7 +1901,8 @@ fn transfer_within(
             .unwrap_or(ConflictChoice::KeepBoth)
     };
     let merges_existing = |source: &PortableSource| {
-        if mode != fs::TransferMode::Copy
+        if duplicate
+            || mode != fs::TransferMode::Copy
             || !source.is_folder
             || replace_choice(source) != ConflictChoice::Replace
         {
@@ -1685,49 +1992,64 @@ fn transfer_within(
             }
             continue;
         }
-        let existing = find_child(&children, &source.item.name).cloned();
+        let existing = if duplicate {
+            None
+        } else {
+            find_child(&children, &source.item.name).cloned()
+        };
         let choice = existing.as_ref().map(|_| replace_choice(source));
-        let mut final_name = source.item.name.clone();
+        let mut final_name = if duplicate {
+            duplicate_copy_name(&source.item.name, source.is_folder, &mut taken)
+        } else {
+            source.item.name.clone()
+        };
         let mut replace_plan: Option<(String, String, bool)> = None;
         let mut merge_plan: Option<(String, String)> = None;
-        match choice {
-            Some(ConflictChoice::Skip) => {
-                result.report.skipped += 1;
-                continue;
-            }
-            Some(ConflictChoice::Replace) => {
-                if let Some((existing_name, existing_id, existing_folder)) = existing.as_ref() {
-                    if source.item.device_id == destination.device_id
-                        && existing_id == &source.item.object_id
-                    {
-                        result.report.skipped += 1;
-                        continue;
-                    }
-                    if replaced_existing.contains(existing_id) {
-                        final_name =
-                            keep_both_name(&source.item.name, source.is_folder, |candidate| {
-                                taken.contains(&candidate.to_lowercase())
-                            });
-                    } else if mode == fs::TransferMode::Copy && *existing_folder && source.is_folder
-                    {
-                        merge_plan = Some((existing_id.clone(), existing_name.clone()));
-                    } else {
-                        replace_plan =
-                            Some((existing_name.clone(), existing_id.clone(), *existing_folder));
+        if !duplicate {
+            match choice {
+                Some(ConflictChoice::Skip) => {
+                    result.report.skipped += 1;
+                    continue;
+                }
+                Some(ConflictChoice::Replace) => {
+                    if let Some((existing_name, existing_id, existing_folder)) = existing.as_ref() {
+                        if source.item.device_id == destination.device_id
+                            && existing_id == &source.item.object_id
+                        {
+                            result.report.skipped += 1;
+                            continue;
+                        }
+                        if replaced_existing.contains(existing_id) {
+                            final_name =
+                                keep_both_name(&source.item.name, source.is_folder, |candidate| {
+                                    taken.contains(&candidate.to_lowercase())
+                                });
+                        } else if mode == fs::TransferMode::Copy
+                            && *existing_folder
+                            && source.is_folder
+                        {
+                            merge_plan = Some((existing_id.clone(), existing_name.clone()));
+                        } else {
+                            replace_plan = Some((
+                                existing_name.clone(),
+                                existing_id.clone(),
+                                *existing_folder,
+                            ));
+                        }
                     }
                 }
+                Some(ConflictChoice::KeepBoth) => {
+                    final_name = keep_both_name(&source.item.name, source.is_folder, |candidate| {
+                        taken.contains(&candidate.to_lowercase())
+                    });
+                }
+                None if taken.contains(&source.item.name.to_lowercase()) => {
+                    final_name = keep_both_name(&source.item.name, source.is_folder, |candidate| {
+                        taken.contains(&candidate.to_lowercase())
+                    });
+                }
+                None => {}
             }
-            Some(ConflictChoice::KeepBoth) => {
-                final_name = keep_both_name(&source.item.name, source.is_folder, |candidate| {
-                    taken.contains(&candidate.to_lowercase())
-                });
-            }
-            None if taken.contains(&source.item.name.to_lowercase()) => {
-                final_name = keep_both_name(&source.item.name, source.is_folder, |candidate| {
-                    taken.contains(&candidate.to_lowercase())
-                });
-            }
-            None => {}
         }
         if let Some((existing_id, existing_name)) = merge_plan {
             let merge_result = (|| -> Result<(), ItemError> {
@@ -3660,5 +3982,77 @@ mod tests {
         }
         assert_eq!(mock.names(&outer), ["Inner"]);
         assert_eq!(mock.names(&storage), ["Outer"]);
+    }
+
+    #[test]
+    fn batch_rename_plans_and_commits_each_parent_folder_separately() {
+        let mock = MockBackend::nextcloud();
+        let storage = mock.storage_root();
+        let first = mock.folder(&storage, "First");
+        let second = mock.folder(&storage, "Second");
+        let first_file = mock.file(&first, "one.txt", b"first");
+        let second_file = mock.file(&second, "one.txt", b"second");
+        mock.file(&second, "taken.txt", b"taken");
+        let candidate = |item: &PortableItemRef| PortableRenameCandidate {
+            item: item.clone(),
+            is_folder: false,
+            mord: 0,
+        };
+        let candidates = vec![candidate(&first_file), candidate(&second_file)];
+        let existing = HashMap::from([
+            (first.key(), vec!["one.txt".to_string()]),
+            (
+                second.key(),
+                vec!["one.txt".to_string(), "taken.txt".to_string()],
+            ),
+        ]);
+        let plan = plan_rename(
+            &candidates,
+            &existing,
+            &crate::rename::RenameRule {
+                find: "one".into(),
+                replace_with: "renamed".into(),
+                add_date: false,
+                add_id: false,
+            },
+        );
+        assert!(plan.conflicts.is_empty());
+        assert_eq!(
+            plan.ops.len(),
+            2,
+            "same target in different folders is fine"
+        );
+        let blocked = plan_rename(
+            &candidates,
+            &existing,
+            &crate::rename::RenameRule {
+                find: "one".into(),
+                replace_with: "taken".into(),
+                add_date: false,
+                add_id: false,
+            },
+        );
+        assert_eq!(blocked.ops.len(), 1);
+        assert_eq!(blocked.conflicts.len(), 1);
+        assert_eq!(blocked.conflicts[0].0, "one.txt");
+        assert_eq!(blocked.conflicts[0].1, "taken.txt");
+
+        let committed = commit_rename_plan(&mock, &plan);
+        assert_eq!(committed.report.completed, 2);
+        assert_eq!(committed.applied.len(), 2);
+        assert_eq!(first_file.name, "one.txt");
+        assert_eq!(second_file.name, "one.txt");
+        assert_eq!(mock.names(&first), ["renamed.txt"]);
+        assert_eq!(mock.names(&second), ["renamed.txt", "taken.txt"]);
+        for op in committed.applied {
+            let change = PortableChange::Renamed {
+                parent: op.item.parent().unwrap(),
+                from: op.from,
+                to: op.to,
+            };
+            apply_change(&mock, &change, false).unwrap();
+        }
+        assert_eq!(mock.names(&first), ["one.txt"]);
+        assert_eq!(mock.names(&second), ["one.txt", "taken.txt"]);
     }
 }

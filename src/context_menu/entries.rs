@@ -71,6 +71,10 @@ impl Drift {
             return entries;
         }
 
+        if let Some(here) = self.panel_portable_location(self.active) {
+            return self.build_portable_file_menu_entries(&here);
+        }
+
         // Archives are read-only, so commands that would change one are left out.
         let in_archive = self
             .panels
@@ -268,6 +272,62 @@ impl Drift {
             }
         }
         arrange_file_menu(entries, background)
+    }
+
+    fn build_portable_file_menu_entries(
+        &self,
+        here: &crate::portable_devices::PortableItemRef,
+    ) -> Vec<ContextMenuEntry> {
+        let menu = self.context_menus.menu.as_ref();
+        let background = menu.is_some_and(|menu| menu.background.is_some());
+        if background {
+            return Vec::new();
+        }
+        let sources = self.panel_selected_portable(self.active);
+        if sources.is_empty() {
+            return Vec::new();
+        }
+        let on_server = crate::webdav::is_server_device(&here.device_id);
+        let selected_archives: Vec<_> = sources
+            .iter()
+            .filter(|source| {
+                !source.is_folder && crate::archives::is_archive_name(&source.item.name)
+            })
+            .collect();
+        let mut entries = vec![self.context_menu_builtin("file.open", "Open")];
+        let mut extras: Vec<(&str, String)> = Vec::new();
+        if on_server && !selected_archives.is_empty() {
+            extras.push(("file.extract-here", "Extract here".into()));
+            let folder_label = match selected_archives.as_slice() {
+                [_] => "Extract to a new folder".into(),
+                _ => "Extract each to its own folder".into(),
+            };
+            extras.push(("file.extract-folder", folder_label));
+        }
+        extras.extend([
+            ("file.copy-path", "Copy as path".into()),
+            ("file.cut", "Cut".into()),
+            ("file.copy", "Copy".into()),
+        ]);
+        if on_server {
+            extras.extend([
+                ("file.compress", "Compress to ZIP file".into()),
+                ("file.duplicate", "Duplicate".into()),
+            ]);
+        }
+        extras.extend([
+            ("file.delete", "Delete".into()),
+            ("rename.open", "Rename".into()),
+        ]);
+        if on_server {
+            extras.push(("file.properties", "Properties".into()));
+        }
+        entries.extend(
+            extras
+                .into_iter()
+                .map(|(action, label)| self.context_menu_builtin(action, &label)),
+        );
+        arrange_file_menu(entries, false)
     }
 
     /// The label for the single selected folder: bookmarking it or removing

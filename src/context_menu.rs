@@ -177,6 +177,7 @@ impl Drift {
             .get(&id)
             .and_then(|panel| panel.current_path.as_deref())
             .is_some_and(fs::is_recycle_bin_path);
+        let portable = self.panel_portable_location(id).is_some();
         self.pending_context_menu = None;
         self.active = id;
         if let Some(panel) = self.panels.get_mut(&id) {
@@ -195,7 +196,7 @@ impl Drift {
             single_selected_folder,
             anchor_x: position.0,
             anchor_y: position.1,
-            shell_actions: if recycle_bin {
+            shell_actions: if recycle_bin || portable {
                 ShellActions::Ready(Vec::new())
             } else {
                 ShellActions::Pending
@@ -222,7 +223,7 @@ impl Drift {
         self.context.input.update(cx, |state, cx| {
             state.set_placeholder("Select a system command...", window, cx)
         });
-        if recycle_bin {
+        if recycle_bin || portable {
             self.rebuild_file_context_menu();
         } else {
             self.load_context_menu_shell_actions(cx);

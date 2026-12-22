@@ -878,3 +878,320 @@ fn move_paste_between_server_accounts_moves_and_undo_restores(cx: &mut TestAppCo
     assert_eq!(second.mock.names(&destination), ["report.txt"]);
     assert!(first.mock.names(&source).is_empty());
 }
+
+/// Issue #17: creating an empty file and duplicating work on server folders.
+#[gpui_kit::test]
+fn server_new_file_and_duplicate_work_and_undo(cx: &mut TestAppContext) {
+    let _config = isolated_config("server-new-file");
+    let device = Device::nextcloud();
+    let storage = device.mock.storage_root();
+    let folder = device.mock.folder(&storage, "Source");
+    device.mock.file(&folder, "report.txt", b"report");
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &folder);
+    assert_eq!(names(cx, &view), ["report.txt"]);
+
+    select(cx, &view, &["report.txt"]);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| this.run_action("file.duplicate", window, cx));
+    })
+    .unwrap();
+    let done = finish(cx, &view);
+    apply(cx, window, &view, done);
+    assert_eq!(names(cx, &view), ["report - Copy.txt", "report.txt"]);
+    let copied = device.mock.child(&folder, "report - Copy.txt").unwrap();
+    assert_eq!(device.mock.data(&copied).unwrap(), b"report");
+
+    cx.update(|cx| {
+        view.update(cx, |this, _| {
+            this.queue_file_history(file_history::HistoryDirection::Undo)
+        });
+    });
+    let undone = finish(cx, &view);
+    apply(cx, window, &view, undone);
+    assert_eq!(names(cx, &view), ["report.txt"]);
+
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.run_action("file.new-file", window, cx);
+            assert!(matches!(
+                this.rename.prompt,
+                Some(NamePrompt::PortableNewFile(_))
+            ));
+            this.rename.name.set_text("notes.txt".into());
+            this.submit_name_prompt(window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| view.update(cx, |this, _| this.poll_backend()));
+    assert_eq!(names(cx, &view), ["notes.txt", "report.txt"]);
+    let created = device.mock.child(&folder, "notes.txt").unwrap();
+    assert!(device.mock.data(&created).unwrap().is_empty());
+}
+
+/// Issue #17: batch rename and sequential rename work on server folders.
+#[gpui_kit::test]
+fn server_batch_and_sequential_rename_work(cx: &mut TestAppContext) {
+    let _config = isolated_config("server-rename-modes");
+    let device = Device::nextcloud();
+    let storage = device.mock.storage_root();
+    let folder = device.mock.folder(&storage, "Source");
+    device.mock.file(&folder, "report.txt", b"report");
+    device.mock.file(&folder, "note.txt", b"note");
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &folder);
+    select(cx, &view, &["report.txt", "note.txt"]);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.run_action("rename.batch", window, cx);
+            assert!(this.overlays.is(crate::Overlay::Rename));
+            this.rename.find.set_text("report".into());
+            this.rename.replace.set_text("summary".into());
+            this.rename_commit(cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| view.update(cx, |this, _| this.poll_backend()));
+    assert_eq!(device.mock.names(&folder), ["note.txt", "summary.txt"]);
+    assert_eq!(names(cx, &view), ["note.txt", "summary.txt"]);
+    assert_eq!(
+        device
+            .mock
+            .data(&device.mock.child(&folder, "summary.txt").unwrap())
+            .unwrap(),
+        b"report"
+    );
+
+    select(cx, &view, &["note.txt", "summary.txt"]);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.run_action("rename.sequential", window, cx);
+            assert!(matches!(
+                this.rename.prompt,
+                Some(NamePrompt::PortableRenameSequence { index: 0, .. })
+            ));
+            this.rename.name.set_text("first.txt".into());
+            this.submit_name_prompt(window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            assert!(matches!(
+                this.rename.prompt,
+                Some(NamePrompt::PortableRenameSequence { index: 1, .. })
+            ));
+            this.rename.name.set_text("second.txt".into());
+            this.submit_name_prompt(window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| view.update(cx, |this, _| this.poll_backend()));
+    assert_eq!(device.mock.names(&folder), ["first.txt", "second.txt"]);
+}
+
+/// Issue #17: compressing and extracting zip archives works on server folders.
+#[gpui_kit::test]
+fn server_compress_and_extract_work(cx: &mut TestAppContext) {
+    let _config = isolated_config("server-archives");
+    let device = Device::nextcloud();
+    let storage = device.mock.storage_root();
+    let folder = device.mock.folder(&storage, "Source");
+    let sub = device.mock.folder(&folder, "sub");
+    device.mock.file(&folder, "a.txt", b"alpha");
+    device.mock.file(&sub, "inner.txt", b"inside");
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &folder);
+    select(cx, &view, &["a.txt", "sub"]);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| this.run_action("file.compress", window, cx));
+    })
+    .unwrap();
+    let done = finish(cx, &view);
+    apply(cx, window, &view, done);
+    assert_eq!(device.mock.names(&folder), ["Source.zip", "a.txt", "sub"]);
+    let archive = device.mock.child(&folder, "Source.zip").unwrap();
+    let bytes = device.mock.data(&archive).unwrap();
+    let zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut entries: Vec<_> = zip.file_names().map(str::to_string).collect();
+    entries.sort();
+    assert_eq!(entries, ["a.txt", "sub/", "sub/inner.txt"]);
+
+    select(cx, &view, &["Source.zip"]);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.run_action("file.extract-folder", window, cx)
+        });
+    })
+    .unwrap();
+    let done = finish(cx, &view);
+    apply(cx, window, &view, done);
+    assert!(device.mock.child(&folder, "Source").is_some());
+    let extracted = device.mock.child(&folder, "Source").unwrap();
+    assert_eq!(
+        device
+            .mock
+            .data(&device.mock.child(&extracted, "a.txt").unwrap())
+            .unwrap(),
+        b"alpha"
+    );
+
+    select(cx, &view, &["Source.zip"]);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.run_action("file.extract-here", window, cx)
+        });
+    })
+    .unwrap();
+    let done = finish(cx, &view);
+    apply(cx, window, &view, done);
+    assert_eq!(
+        device
+            .mock
+            .data(&device.mock.child(&folder, "a - Copy.txt").unwrap())
+            .unwrap(),
+        b"alpha"
+    );
+    assert!(device.mock.child(&folder, "sub - Copy").is_some());
+}
+
+/// Issue #17: Properties shows server item details in the app.
+#[gpui_kit::test]
+fn server_properties_open_in_an_in_app_dialog(cx: &mut TestAppContext) {
+    let _config = isolated_config("server-properties");
+    let device = Device::nextcloud();
+    let storage = device.mock.storage_root();
+    let folder = device.mock.folder(&storage, "Source");
+    device.mock.file(&folder, "report.txt", b"report");
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &folder);
+    select(cx, &view, &["report.txt"]);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.run_action("file.properties", window, cx);
+            assert!(this.overlays.is(crate::Overlay::ServerProperties));
+            let properties = this.servers.properties.as_ref().unwrap();
+            assert_eq!(properties.title, "report.txt");
+            assert!(properties
+                .rows
+                .iter()
+                .any(|(label, value)| label == "Location" && value.ends_with("Source/report.txt")));
+        });
+        window.render_frame(cx);
+        assert!(window.find("server-properties-dialog").visible());
+        window.click("server-properties-close", cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert!(!view.read(cx).overlays.is(crate::Overlay::ServerProperties));
+    });
+}
+
+/// Issue #17: intentionally unsupported server actions are hidden and explain
+/// themselves rather than showing the generic refusal.
+#[gpui_kit::test]
+fn unsupported_server_actions_are_hidden_and_explained(cx: &mut TestAppContext) {
+    let _config = isolated_config("server-unsupported-actions");
+    let device = Device::nextcloud();
+    let storage = device.mock.storage_root();
+    let folder = device.mock.folder(&storage, "Source");
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &folder);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            let palette = this.palette_items();
+            for hidden in ["file.reveal", "file.terminal", "file.pin"] {
+                assert!(
+                    !palette.iter().any(|(id, _)| id == hidden),
+                    "{hidden} should be hidden on a server folder"
+                );
+            }
+            this.run_action("file.terminal", window, cx);
+            let message = this.chrome.status_message.clone().unwrap();
+            assert!(message.contains("Terminal"), "{message}");
+            assert!(
+                !message.contains("isn't available on a server yet"),
+                "{message}"
+            );
+            this.run_action("file.reveal", window, cx);
+            let message = this.chrome.status_message.clone().unwrap();
+            assert!(message.contains("File Explorer"), "{message}");
+            this.run_action("file.pin", window, cx);
+            let message = this.chrome.status_message.clone().unwrap();
+            assert!(message.contains("pinned"), "{message}");
+        });
+    })
+    .unwrap();
+}
+
+/// Issue #17: server rows open a context menu with extract actions and without
+/// unsupported local-only actions.
+#[gpui_kit::test]
+fn server_context_menu_lists_extract_and_hides_unsupported(cx: &mut TestAppContext) {
+    let _config = isolated_config("server-context-menu");
+    let device = Device::nextcloud();
+    let storage = device.mock.storage_root();
+    let folder = device.mock.folder(&storage, "Source");
+    let mut bytes = Vec::new();
+    {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut bytes));
+        zip.start_file("a.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut zip, b"alpha").unwrap();
+        zip.finish().unwrap();
+    }
+    device.mock.file(&folder, "pack.zip", &bytes);
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &folder);
+    let row_index = cx.update(|cx| {
+        view.read(cx)
+            .panel_visible(PanelId::from(0))
+            .into_iter()
+            .find(|(_, entry)| entry.view.name.as_ref() == "pack.zip")
+            .map(|(index, _)| index)
+            .unwrap()
+    });
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.panel_context_row(PanelId::from(0), row_index, cx);
+            this.open_pending_context_menu((100.0, 100.0), window, cx);
+            let labels: Vec<String> = this
+                .filtered_context_menu_entries()
+                .into_iter()
+                .map(|entry| entry.label.clone())
+                .collect();
+            assert!(
+                labels.iter().any(|label| label == "Extract here"),
+                "{labels:?}"
+            );
+            assert!(
+                labels
+                    .iter()
+                    .any(|label| label == "Extract to a new folder"),
+                "{labels:?}"
+            );
+            assert!(
+                labels.iter().any(|label| label == "Compress to ZIP file"),
+                "{labels:?}"
+            );
+            assert!(
+                !labels
+                    .iter()
+                    .any(|label| label == "Open in Terminal" || label == "Show in File Explorer"),
+                "{labels:?}"
+            );
+            this.close_overlays();
+        });
+    })
+    .unwrap();
+}

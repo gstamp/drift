@@ -380,6 +380,11 @@ impl Drift {
         let bookmark_label = self
             .bookmark_target(id)
             .map(|path| recent_locations::bookmark_toggle_label(self.is_bookmarked(&path)));
+        let portable = self.panel_portable_location(id);
+        let portable_location = portable.is_some();
+        let server_location = portable
+            .as_ref()
+            .is_some_and(|here| crate::webdav::is_server_device(&here.device_id));
         let mut menu_items: Vec<(String, String, Option<u64>, bool)> = [
             ("m-open", "Open"),
             ("m-bookmark", bookmark_label.unwrap_or_default()),
@@ -396,7 +401,18 @@ impl Drift {
             ("m-explorer", "Show in File Explorer"),
         ]
         .into_iter()
-        .filter(|(mid, _)| *mid != "m-bookmark" || bookmark_label.is_some())
+        .filter(|(mid, _)| {
+            if *mid == "m-bookmark" && bookmark_label.is_none() {
+                return false;
+            }
+            if portable_location && matches!(*mid, "m-term" | "m-explorer") {
+                return false;
+            }
+            if portable_location && !server_location && matches!(*mid, "m-new-file" | "m-prop") {
+                return false;
+            }
+            true
+        })
         .map(|(id, label)| (id.to_string(), label.to_string(), None, false))
         .collect();
         for action in &self.settings.shell_actions {

@@ -88,7 +88,10 @@ impl Drift {
         let name = name.to_string();
         if matches!(
             prompt,
-            NamePrompt::PortableRename(_) | NamePrompt::PortableNewFolder(_)
+            NamePrompt::PortableRename(_)
+                | NamePrompt::PortableRenameSequence { .. }
+                | NamePrompt::PortableNewFolder(_)
+                | NamePrompt::PortableNewFile(_)
         ) {
             self.submit_portable_name_prompt(prompt, name, window, cx);
             return;
@@ -193,6 +196,10 @@ impl Drift {
             return;
         }
         let active = self.active;
+        if self.panel_portable_location(active).is_some() {
+            self.commit_portable_batch_rename(cx);
+            return;
+        }
         let rows = self.panel_visible(active);
         let sel: Vec<FileEntry> = rows
             .into_iter()
