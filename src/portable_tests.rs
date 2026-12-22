@@ -1281,6 +1281,8 @@ fn server_folder_inspector_lists_children_from_the_portable_session(cx: &mut Tes
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+}
+
 /// Issue #12: right-dragging a server file onto another server panel opens
 /// the drop menu and copies or moves the item.
 #[gpui_kit::test]

@@ -2020,11 +2020,16 @@ impl Drift {
             }
         };
         if !portable.is_empty() {
-            if mode == fs::TransferMode::Move
-                && portable
-                    .iter()
-                    .any(|item| item.item.parent().as_ref() == Some(&folder))
-            {
+            let portable = if mode == fs::TransferMode::Move {
+                portable
+                    .into_iter()
+                    .filter(|item| item.item.parent().as_ref() != Some(&folder))
+                    .collect::<Vec<_>>()
+            } else {
+                portable
+            };
+            if portable.is_empty() {
+                self.chrome.status_message = Some("The drop would not change any paths".into());
                 return;
             }
             self.queue_portable_move_within(portable, folder, mode);

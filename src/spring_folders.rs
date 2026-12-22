@@ -36,10 +36,16 @@ impl Drift {
                 self.gestures.drag_sources.iter().any(|path| path == folder)
                     || self.right_drag_paths().iter().any(|path| path == folder)
             }
-            DropTarget::Portable(item) => self
-                .right_drag_portable()
-                .iter()
-                .any(|source| source.item.key() == item.key()),
+            DropTarget::Portable(item) => {
+                self.gestures
+                    .drag_portable_sources
+                    .iter()
+                    .any(|source| source.key() == item.key())
+                    || self
+                        .right_drag_portable()
+                        .iter()
+                        .any(|source| source.item.key() == item.key())
+            }
         }
     }
 
