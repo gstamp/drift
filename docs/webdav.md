@@ -16,7 +16,7 @@ Nextcloud accounts get chunked uploads and quota from the ownCloud/Nextcloud pro
 
 Drift never creates a file over an existing server item: uploads send `If-None-Match: *`, and copies and moves send `Overwrite: F`.
 
-Replacing an existing server item uses a write-then-swap sequence so a failed or cancelled upload cannot damage the old file:
+Replacing an existing server file from a copy or upload uses a write-then-swap sequence so a failed or cancelled upload cannot damage the old file:
 
 1. List the destination folder and remember its strong ETags.
 2. Write the new copy under a temporary name.
@@ -25,7 +25,11 @@ Replacing an existing server item uses a write-then-swap sequence so a failed or
 
 If the old item changed on the server after it was listed, step 3 is refused with HTTP 412 and Drift reports that the item changed on the server, removes the temporary copy and leaves the old item untouched. If something appears at the name before step 4, the move is refused instead of overwriting it.
 
-Weak ETags (`W/"..."`) are not sent with `If-Match`, because HTTP requires strong comparison for that precondition and a weak tag can never match. Servers that omit ETags altogether get an unconditional delete, so concurrent edits cannot be detected on those servers.
+Replacing a folder with a file uses the folder's collection ETag. Some WebDAV servers do not change a collection's ETag when a descendant changes, so concurrent edits inside a folder that is being replaced are only detected on servers that do reflect them in the collection ETag.
+
+A same-device move that replaces an existing server item is different: it deletes the existing destination (with the same ETag check) and then moves the source into place. If that move then fails, the old destination has already been deleted.
+
+Weak ETags (`W/"..."`) are not sent with `If-Match`, because HTTP requires strong comparison for that precondition and a weak tag can never match. Items with weak ETags and servers that omit ETags get unconditional deletes, so concurrent edits cannot be detected on those servers.
 
 Deleting an item directly from a panel is not version-checked; it deletes the path the user selected. ETag checks protect replacements and updates where Drift would otherwise overwrite newer server data.
 

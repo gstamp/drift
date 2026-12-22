@@ -68,6 +68,25 @@ impl DavSession {
         }
     }
 
+    fn etag_for(&self, target: &str) -> Option<String> {
+        if let Some(etag) = self.etags.get(target) {
+            return Some(etag.clone());
+        }
+        // Case-insensitive servers (IIS) answer in the stored case, which
+        // can differ from the object ID a panel or transfer holds. Use a
+        // case-insensitive match only when it identifies one item.
+        let target = target.to_lowercase();
+        let mut matches = self
+            .etags
+            .iter()
+            .filter(|(cached, _)| cached.to_lowercase() == target);
+        let (_, etag) = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        Some(etag.clone())
+    }
+
     fn propfind(&self, folder: &str, depth: &'static str) -> Result<Vec<DavItem>, PortableError> {
         let what = display_name(folder);
         let response = self.client.send(
@@ -182,12 +201,15 @@ fn display_name(item: &str) -> String {
     }
 }
 
-/// Whether `cached` is `path` or lives inside it. Paths are normalized.
+/// Whether `cached` is `path` or lives inside it. Paths are normalized and
+/// compared ignoring case, as servers such as IIS can spell them either way.
 fn is_at_or_under(cached: &str, path: &str) -> bool {
+    let cached = cached.to_lowercase();
+    let path = path.to_lowercase();
     path == STORAGE_ID
         || cached == path
         || cached
-            .strip_prefix(path)
+            .strip_prefix(&path)
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
@@ -372,7 +394,7 @@ impl PortableSession for DavSession {
         // still match. A replacement deletes the old file here after listing
         // it, so a concurrent edit turns into a conflict instead of being
         // overwritten by the subsequent rename of the new copy.
-        let precondition = self.etags.get(&target).cloned();
+        let precondition = self.etag_for(&target);
         let mut headers = Vec::new();
         if let Some(etag) = &precondition {
             headers.push(("If-Match", etag.clone()));
@@ -735,6 +757,112 @@ mod tests {
         session.delete("/Photos/a b.jpg", false).unwrap();
         let requests = fake.requests();
         assert_eq!(requests[2].header("If-Match"), Some("\"new-etag\""));
+    }
+
+    #[test]
+    fn etag_lookup_and_invalidation_tolerate_case_variants() {
+        let fake = FakeTransport::new();
+        fake.respond(
+            207,
+            r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/photos/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response><d:response><d:href>/remote.php/dav/files/jane/photos/A.TXT</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"old"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+        ).respond(
+            207,
+            r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/PHOTOS/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response><d:response><d:href>/remote.php/dav/files/jane/PHOTOS/a.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"new"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+        ).respond(204, "");
+        let mut session = session(&fake);
+        session.list("/Photos", &mut |_| {}).unwrap();
+        session.list("/photos", &mut |_| {}).unwrap();
+        session.delete("/photos/a.txt", false).unwrap();
+        let requests = fake.requests();
+        assert_eq!(requests[2].header("If-Match"), Some("\"new\""));
+    }
+
+    #[test]
+    fn mutations_forget_cached_etags_for_destinations_and_renamed_items() {
+        let fake = FakeTransport::new();
+        fake.respond(207, FOLDER)
+            .respond(201, "")
+            .respond(204, "")
+            .respond(
+                207,
+                r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/Archive/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response><d:response><d:href>/remote.php/dav/files/jane/Archive/copy.jpg</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"stale-copy"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+            )
+            .respond(201, "")
+            .respond(204, "")
+            .respond(
+                207,
+                r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response><d:response><d:href>/remote.php/dav/files/jane/New/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype><d:getetag>"stale-new"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+            )
+            .respond(201, "")
+            .respond(204, "");
+        let mut session = session(&fake);
+        session.list("/Photos", &mut |_| {}).unwrap();
+        let renamed = session.rename("/Photos/a b.jpg", "c.jpg").unwrap();
+        session.delete(&renamed, false).unwrap();
+
+        session.list("/Archive", &mut |_| {}).unwrap();
+        let copied = session
+            .copy_object_as("/Photos/a b.jpg", "/Archive", "copy.jpg")
+            .unwrap();
+        session.delete(&copied, false).unwrap();
+
+        session.list("/", &mut |_| {}).unwrap();
+        let created = session.create_folder("/", "New").unwrap();
+        session.delete(&created, false).unwrap();
+
+        let requests = fake.requests();
+        let deletes: Vec<_> = requests
+            .iter()
+            .filter(|request| request.method == "DELETE")
+            .collect();
+        assert_eq!(deletes.len(), 3);
+        assert!(deletes
+            .iter()
+            .all(|request| request.header("If-Match").is_none()));
+    }
+
+    #[test]
+    fn relisting_a_folder_drops_stale_child_and_nested_subtree_etags() {
+        let fake = FakeTransport::new();
+        fake.respond(207, FOLDER)
+            .respond(
+                207,
+                r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/Photos/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+            )
+            .respond(204, "")
+            .respond(
+                207,
+                r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/Photos/Holiday%202024/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response><d:response><d:href>/remote.php/dav/files/jane/Photos/Holiday%202024/x.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"nested"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+            )
+            .respond(207, FOLDER)
+            .respond(204, "");
+        let mut session = session(&fake);
+        session.list("/Photos", &mut |_| {}).unwrap();
+        session.list("/Photos", &mut |_| {}).unwrap();
+        session.delete("/Photos/a b.jpg", false).unwrap();
+        session.list("/Photos/Holiday 2024", &mut |_| {}).unwrap();
+        session.list("/Photos", &mut |_| {}).unwrap();
+        session.delete("/Photos/Holiday 2024/x.txt", false).unwrap();
+        let requests = fake.requests();
+        assert_eq!(requests[2].header("If-Match"), None);
+        assert_eq!(requests[5].header("If-Match"), None);
+    }
+
+    #[test]
+    fn deleting_a_listed_collection_sends_its_etag_and_reports_a_conflict() {
+        let fake = FakeTransport::new();
+        fake.respond(207, FOLDER).respond(412, "");
+        let mut session = session(&fake);
+        session.list("/Photos", &mut |_| {}).unwrap();
+        let error = session.delete("/Photos/Holiday 2024", true).unwrap_err();
+        assert!(
+            error.message.contains("changed on the server"),
+            "{}",
+            error.message
+        );
+        let requests = fake.requests();
+        assert_eq!(requests[1].method, "DELETE");
+        assert_eq!(requests[1].header("If-Match"), Some("\"6760a8bd1f2a5\""));
     }
 
     #[test]
