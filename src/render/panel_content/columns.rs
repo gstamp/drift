@@ -268,6 +268,7 @@ impl Drift {
                                             element,
                                             id,
                                             drop_target.clone(),
+                                            None,
                                             drop_is_folder,
                                             cx,
                                         )

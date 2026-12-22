@@ -1614,6 +1614,7 @@ impl Drift {
                                         element,
                                         id,
                                         drop_target.clone(),
+                                        portable_drop_target.clone(),
                                         drop_is_folder,
                                         cx,
                                     )
@@ -2188,6 +2189,7 @@ impl Drift {
                                                 element,
                                                 id,
                                                 drop_target.clone(),
+                                                portable_drop_target.clone(),
                                                 drop_is_folder,
                                                 cx,
                                             )
@@ -2841,6 +2843,7 @@ impl Drift {
                                         element,
                                         id,
                                         drop_target.clone(),
+                                        portable_drop_target.clone(),
                                         drop_is_folder,
                                         cx,
                                     )
