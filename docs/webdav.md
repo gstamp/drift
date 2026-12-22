@@ -5,7 +5,7 @@ Drift shows each configured Nextcloud or generic WebDAV account as a portable de
 ## What is supported
 
 - Browsing folders and reading files.
-- Uploading files. Small files use one `PUT` with `If-None-Match: *`; large Nextcloud uploads use chunked upload v2; large files on other servers are spooled locally and sent in one `PUT`.
+- Uploading files. Small files and spooled plain-WebDAV files use one `PUT` with `If-None-Match: *`; large Nextcloud uploads use chunked upload v2, whose staged chunk `PUT`s carry no precondition and whose final `MOVE` uses `Overwrite: F` to refuse an existing destination.
 - Creating folders, renaming, moving, copying and deleting.
 - Nextcloud sign-in (browser flow or app password) and quota reporting.
 - Plain WebDAV servers, including servers that do not provide Nextcloud extensions.

@@ -358,21 +358,8 @@ mod tests {
         assert!(fake.requests().is_empty());
     }
 
-    #[test]
-    fn replacing_a_server_file_reports_a_conflict_when_its_etag_changed() {
-        let fake = FakeTransport::new();
-        fake.respond(
-            207,
-            r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
-        )
-        .respond(
-            207,
-            r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/Docs/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response><d:response><d:href>/remote.php/dav/files/jane/Docs/a.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"v1"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
-        )
-        .respond(201, "")
-        .respond(412, "")
-        .respond(204, "");
-        let (backend, secrets) = backend(&fake, AccountStore::in_memory(vec![cloud()]));
+    fn replace_server_file(fake: &FakeTransport) -> crate::portable_transfer::TransferResult {
+        let (backend, secrets) = backend(fake, AccountStore::in_memory(vec![cloud()]));
         secrets.write("a1", "jane", "pw").unwrap();
         let dir = crate::test_support::TestPath::new(std::env::temp_dir().join(format!(
             "drift-webdav-conflict-{}-{}",
@@ -396,10 +383,31 @@ mod tests {
                 progress: &ignore,
             },
         );
-        let result = match outcome {
+        match outcome {
             crate::portable_transfer::Outcome::Done(result) => result,
             crate::portable_transfer::Outcome::Ask(_) => panic!("unexpected name-clash question"),
-        };
+        }
+    }
+
+    fn respond_to_server_replacement(fake: &FakeTransport, cleanup: u16) {
+        fake.respond(
+            207,
+            r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+        )
+        .respond(
+            207,
+            r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/Docs/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response><d:response><d:href>/remote.php/dav/files/jane/Docs/a.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"v1"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+        )
+        .respond(201, "")
+        .respond(412, "")
+        .respond(cleanup, "");
+    }
+
+    #[test]
+    fn replacing_a_server_file_reports_a_conflict_when_its_etag_changed() {
+        let fake = FakeTransport::new();
+        respond_to_server_replacement(&fake, 204);
+        let result = replace_server_file(&fake);
         assert_eq!(result.report.completed, 0);
         assert!(
             result.report.failures[0].contains("changed on the server"),
@@ -415,6 +423,19 @@ mod tests {
         assert_eq!(requests[4].method, "DELETE");
         assert_eq!(requests[4].url, requests[2].url);
         assert_eq!(requests[4].header("If-Match"), None);
+    }
+
+    #[test]
+    fn a_failed_cleanup_after_a_replacement_conflict_is_reported() {
+        let fake = FakeTransport::new();
+        respond_to_server_replacement(&fake, 500);
+        let result = replace_server_file(&fake);
+        let failure = &result.report.failures[0];
+        assert!(failure.contains("changed on the server"), "{failure}");
+        assert!(
+            failure.contains("could not remove temporary copy a.txt.drift-partial"),
+            "{failure}"
+        );
     }
 
     #[test]

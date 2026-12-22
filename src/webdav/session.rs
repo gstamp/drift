@@ -37,6 +37,10 @@ pub struct DavSession {
     /// item, so `DELETE` can send `If-Match` and refuse to overwrite a file
     /// that changed on the server since it was seen.
     etags: HashMap<String, String>,
+    /// Whether a listing showed the server treating paths case-insensitively
+    /// (IIS answers in the stored case). Case-sensitive servers keep distinct
+    /// items at `/A` and `/a`, so only enable folded matching after seeing it.
+    case_insensitive: bool,
 }
 
 impl DavSession {
@@ -45,13 +49,15 @@ impl DavSession {
             client,
             quota: None,
             etags: HashMap::new(),
+            case_insensitive: false,
         }
     }
 
     fn forget_etags(&mut self, path: &str) {
         let path = path::normalize(path);
+        let ignore_case = self.case_insensitive;
         self.etags
-            .retain(|cached, _| !is_at_or_under(cached, &path));
+            .retain(|cached, _| !is_at_or_under(cached, &path, ignore_case));
     }
 
     fn remember_etags(&mut self, items: &[DavItem]) {
@@ -71,6 +77,9 @@ impl DavSession {
     fn etag_for(&self, target: &str) -> Option<String> {
         if let Some(etag) = self.etags.get(target) {
             return Some(etag.clone());
+        }
+        if !self.case_insensitive {
+            return None;
         }
         // Case-insensitive servers (IIS) answer in the stored case, which
         // can differ from the object ID a panel or transfer holds. Use a
@@ -201,11 +210,15 @@ fn display_name(item: &str) -> String {
     }
 }
 
-/// Whether `cached` is `path` or lives inside it. Paths are normalized and
-/// compared ignoring case, as servers such as IIS can spell them either way.
-fn is_at_or_under(cached: &str, path: &str) -> bool {
-    let cached = cached.to_lowercase();
-    let path = path.to_lowercase();
+/// Whether `cached` is `path` or lives inside it. Paths are normalized. When
+/// the server has shown itself to be case-insensitive, comparison ignores
+/// case, as IIS can spell paths in any case.
+fn is_at_or_under(cached: &str, path: &str, ignore_case: bool) -> bool {
+    let (cached, path) = if ignore_case {
+        (cached.to_lowercase(), path.to_lowercase())
+    } else {
+        (cached.to_string(), path.to_string())
+    };
     path == STORAGE_ID
         || cached == path
         || cached
@@ -283,6 +296,12 @@ impl PortableSession for DavSession {
         }
         let folder = path::normalize(parent);
         let items = self.propfind(&folder, "1")?;
+        if items
+            .iter()
+            .any(|item| is_same_path(&item.path, &folder) && item.path != folder)
+        {
+            self.case_insensitive = true;
+        }
         // The listing is authoritative for this folder and its direct
         // children; clear any older cached ETags below it first.
         self.forget_etags(&folder);
@@ -775,6 +794,26 @@ mod tests {
         session.delete("/photos/a.txt", false).unwrap();
         let requests = fake.requests();
         assert_eq!(requests[2].header("If-Match"), Some("\"new\""));
+    }
+
+    #[test]
+    fn case_sensitive_servers_keep_distinct_cached_etags() {
+        let fake = FakeTransport::new();
+        fake.respond(
+            207,
+            r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/A/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response><d:response><d:href>/remote.php/dav/files/jane/A/x.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"upper"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+        ).respond(
+            207,
+            r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/a/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response><d:response><d:href>/remote.php/dav/files/jane/a/x.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"lower"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+        ).respond(204, "").respond(204, "");
+        let mut session = session(&fake);
+        session.list("/A", &mut |_| {}).unwrap();
+        session.list("/a", &mut |_| {}).unwrap();
+        session.delete("/a/x.txt", false).unwrap();
+        session.delete("/A/x.txt", false).unwrap();
+        let requests = fake.requests();
+        assert_eq!(requests[2].header("If-Match"), Some("\"lower\""));
+        assert_eq!(requests[3].header("If-Match"), Some("\"upper\""));
     }
 
     #[test]
