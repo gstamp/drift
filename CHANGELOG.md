@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0](https://github.com/gstamp/drift/compare/v0.3.0...v0.4.0) - 2026-12-22
+
+### Added
+
+- right-drag and spring-load server folders
+- preview server documents and decode server grid thumbnails
+- search server and WebDAV folders
+- support remaining file commands on server folders
+- move items between different server accounts and devices
+- raise the window under a resting file drag
+
+### Fixed
+
+- track left-dragged portable items and filter same-folder moves
+- redo and retry within-server copies
+- scope case folding to case-insensitive WebDAV servers
+- handle case variants and document WebDAV replacement limits
+- use WebDAV ETags to detect conflicts on replacement
+- surface all Explorer shell hooks in Drift Setup
+- harden server folder copy edge cases
+- copy files between server and WebDAV folders
+
+### Other
+
+- Merge pull request #26 from gstamp/fix/issue-14-server-previews-thumbnails
+- Merge pull request #25 from gstamp/fix/issue-16-portable-copy-redo-retry
+- clarify WebDAV upload preconditions
+
 ## [0.3.0](https://github.com/gstamp/drift/compare/v0.2.0...v0.3.0) - 2026-12-18
 
 ### Added
