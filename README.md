@@ -57,6 +57,7 @@ Every command is in the command palette (Ctrl+Shift+P), including the colour sch
 - **Separate windows.** Drag a tab outside Drift to open it in a new window, or drop it onto another Drift window to dock it there. Hold Ctrl to copy instead of move. Press Esc before releasing to cancel.
 - **Sessions and saved layouts.** By default, Drift reopens your last tabs and panels. You can also save named layouts, load them from a picker, and choose what Drift opens at startup: the last session, a folder, or a saved layout.
 - **Phones and cameras.** Browse portable devices that use MTP.
+- **Nextcloud and WebDAV servers.** Browse, upload and manage files on Nextcloud and plain WebDAV accounts. Replacements check the server's ETag so concurrent edits are not silently overwritten. See [docs/webdav.md](docs/webdav.md) for supported operations and limitations.
 - **Bookmarks.** Keep a list of folders you return to.
 - **Shell actions.** Right-click menus show the actions Windows offers for each file.
 

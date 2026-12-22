@@ -12,6 +12,12 @@
 //! Adding, signing in to and removing accounts goes through
 //! [`manager::ServerManager`], which the add-server dialog, the sidebar and
 //! the options page call.
+//!
+//! Uploads use `If-None-Match: *` and replacements conditionally delete the
+//! old item with `If-Match` using the ETag from the preceding listing, so
+//! concurrent server edits are not silently overwritten. WebDAV locking and
+//! Nextcloud trash, versions and sharing are intentionally not used; the
+//! scope and limitations are documented in `docs/webdav.md`.
 
 pub mod accounts;
 mod client;
@@ -350,6 +356,65 @@ mod tests {
         assert_eq!(devices[1].kind, DeviceKind::WebDav);
         assert_eq!(devices[1].file_entry().view.kind.as_ref(), "WebDAV server");
         assert!(fake.requests().is_empty());
+    }
+
+    #[test]
+    fn replacing_a_server_file_reports_a_conflict_when_its_etag_changed() {
+        let fake = FakeTransport::new();
+        fake.respond(
+            207,
+            r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+        )
+        .respond(
+            207,
+            r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/Docs/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response><d:response><d:href>/remote.php/dav/files/jane/Docs/a.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"v1"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+        )
+        .respond(201, "")
+        .respond(412, "")
+        .respond(204, "");
+        let (backend, secrets) = backend(&fake, AccountStore::in_memory(vec![cloud()]));
+        secrets.write("a1", "jane", "pw").unwrap();
+        let dir = crate::test_support::TestPath::new(std::env::temp_dir().join(format!(
+            "drift-webdav-conflict-{}-{}",
+            std::process::id(),
+            random_id()
+        )));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("a.txt");
+        std::fs::write(&source, b"new content").unwrap();
+        let never = || false;
+        let ignore = |_, _| {};
+        let answers = HashMap::from([(source.clone(), crate::fs::ConflictChoice::Replace)]);
+        let outcome = crate::portable_transfer::pc_to_device(
+            &backend,
+            std::slice::from_ref(&source),
+            &item_at("dav:a1", "Home cloud", "/Docs"),
+            crate::fs::TransferMode::Copy,
+            Some(&answers),
+            &crate::portable_transfer::Control {
+                cancelled: &never,
+                progress: &ignore,
+            },
+        );
+        let result = match outcome {
+            crate::portable_transfer::Outcome::Done(result) => result,
+            crate::portable_transfer::Outcome::Ask(_) => panic!("unexpected name-clash question"),
+        };
+        assert_eq!(result.report.completed, 0);
+        assert!(
+            result.report.failures[0].contains("changed on the server"),
+            "{:?}",
+            result.report.failures
+        );
+        let requests = fake.requests();
+        assert_eq!(requests.len(), 5);
+        assert_eq!(requests[2].method, "PUT");
+        assert_eq!(requests[2].header("If-None-Match"), Some("*"));
+        assert_eq!(requests[3].method, "DELETE");
+        assert_eq!(requests[3].header("If-Match"), Some("\"v1\""));
+        assert_eq!(requests[4].method, "DELETE");
+        assert_eq!(requests[4].url, requests[2].url);
+        assert_eq!(requests[4].header("If-Match"), None);
     }
 
     #[test]
