@@ -14,7 +14,7 @@ Nextcloud accounts get chunked uploads and quota from the ownCloud/Nextcloud pro
 
 ## Conflict detection
 
-Drift never creates a file over an existing server item: uploads send `If-None-Match: *`, and copies and moves send `Overwrite: F`.
+Drift never creates a file over an existing server item: small and spooled uploads send `If-None-Match: *`, chunked Nextcloud uploads finish with a `MOVE` using `Overwrite: F`, and copies and moves send `Overwrite: F`.
 
 Replacing an existing server file from a copy or upload uses a write-then-swap sequence so a failed or cancelled upload cannot damage the old file:
 
@@ -23,7 +23,7 @@ Replacing an existing server file from a copy or upload uses a write-then-swap s
 3. Delete the old item with `If-Match: <etag from the listing>`.
 4. Rename the temporary copy to the original name with `Overwrite: F`.
 
-If the old item changed on the server after it was listed, step 3 is refused with HTTP 412 and Drift reports that the item changed on the server, removes the temporary copy and leaves the old item untouched. If something appears at the name before step 4, the move is refused instead of overwriting it.
+If the old item changed on the server after it was listed, step 3 is refused with HTTP 412 and Drift reports that the item changed on the server, attempts to remove the temporary copy (reporting any cleanup failure) and leaves the old item untouched. If something appears at the name before step 4, the move is refused instead of overwriting it.
 
 Replacing a folder with a file uses the folder's collection ETag. Some WebDAV servers do not change a collection's ETag when a descendant changes, so concurrent edits inside a folder that is being replaced are only detected on servers that do reflect them in the collection ETag.
 
