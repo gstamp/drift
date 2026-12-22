@@ -189,19 +189,36 @@ fn load_for_request(
         },
         PreviewSource::Portable(target) => {
             let is_image = key.image_target.is_some();
-            if !is_image && !supports_text(name) {
-                Err(PORTABLE_UNSUPPORTED.into())
+            if is_image {
+                crate::portable_devices::read_preview_bytes(
+                    devices,
+                    target,
+                    MAX_PORTABLE_IMAGE_BYTES,
+                    true,
+                )
+                .map_err(|error| PreviewError::failed(error.message))
+                .and_then(|(bytes, truncated)| {
+                    load_portable_preview(name, &bytes, truncated, key.image_target)
+                })
             } else {
-                let max_bytes = if is_image {
-                    MAX_PORTABLE_IMAGE_BYTES
-                } else {
-                    MAX_TEXT_BYTES
-                };
-                crate::portable_devices::read_preview_bytes(devices, target, max_bytes, is_image)
-                    .map_err(|error| PreviewError::failed(error.message))
-                    .and_then(|(bytes, truncated)| {
-                        load_portable_preview(name, &bytes, truncated, key.image_target)
-                    })
+                match classify(name) {
+                    Some(FileType::Text | FileType::Code(_)) => {
+                        crate::portable_devices::read_preview_bytes(
+                            devices,
+                            target,
+                            MAX_TEXT_BYTES,
+                            false,
+                        )
+                        .map_err(|error| PreviewError::failed(error.message))
+                        .and_then(|(bytes, truncated)| {
+                            load_portable_preview(name, &bytes, truncated, None)
+                        })
+                    }
+                    Some(FileType::Pdf | FileType::Docx | FileType::Document) => {
+                        load_portable_document(devices, target, name)
+                    }
+                    None => Err(PORTABLE_UNSUPPORTED.into()),
+                }
             }
         }
     }
@@ -366,6 +383,98 @@ fn load_preview(path: &Path, name: &str) -> Result<PreviewContent, PreviewError>
 /// Said for a phone's or a server's file that Drift can't preview in place.
 const PORTABLE_UNSUPPORTED: &str =
     "This file type can't be previewed from here yet. Copy it to the PC to open it.";
+
+const MAX_PORTABLE_DOCUMENT_BYTES: usize = 128 * 1_048_576;
+
+/// Stage a server or device document in the temporary preview cache so the
+/// existing PDF, DOCX and shell-rendered preview paths can read it by path.
+fn load_portable_document(
+    devices: &dyn PortableBackend,
+    target: &crate::portable_devices::PortableItemRef,
+    name: &str,
+) -> Result<PreviewContent, PreviewError> {
+    let max_bytes = match classify(name) {
+        Some(FileType::Pdf) => MAX_PDF_BYTES.min(MAX_PORTABLE_DOCUMENT_BYTES as u64) as usize,
+        Some(FileType::Docx | FileType::Document) => MAX_PORTABLE_DOCUMENT_BYTES,
+        _ => return Err(PORTABLE_UNSUPPORTED.into()),
+    };
+    let (bytes, truncated) =
+        crate::portable_devices::read_preview_bytes(devices, target, max_bytes, false)
+            .map_err(|error| PreviewError::failed(error.message))?;
+    if truncated {
+        return Err(format!(
+            "This document is too large to preview from here (maximum {} MB).",
+            max_bytes / 1_048_576
+        )
+        .into());
+    }
+    let staged = write_portable_preview_file(name, &bytes)?;
+    load_preview(&staged.path, name)
+}
+
+struct PreviewTempFile {
+    path: PathBuf,
+}
+
+impl Drop for PreviewTempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn portable_preview_cache_root() -> PathBuf {
+    std::env::temp_dir()
+        .join("Drift")
+        .join("portable-preview-cache")
+}
+
+/// Remove stale staging copies left by an earlier run that crashed or lost
+/// a worker mid-preview.
+pub fn cleanup_cache() {
+    const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+    let Ok(entries) = std::fs::read_dir(portable_preview_cache_root()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > MAX_AGE);
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn write_portable_preview_file(name: &str, bytes: &[u8]) -> Result<PreviewTempFile, PreviewError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension)
+        .filter(|extension| {
+            !extension.is_empty()
+                && extension.len() <= 16
+                && extension
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric())
+        })
+        .unwrap_or("bin");
+    let folder = portable_preview_cache_root();
+    std::fs::create_dir_all(&folder)
+        .map_err(|error| format!("Could not prepare a preview copy: {error}"))?;
+    let path = folder.join(format!(
+        "preview-{}-{}.{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed),
+        extension
+    ));
+    std::fs::write(&path, bytes)
+        .map_err(|error| format!("Could not prepare a preview copy: {error}"))?;
+    Ok(PreviewTempFile { path })
+}
 
 fn load_portable_preview(
     name: &str,
@@ -1056,6 +1165,105 @@ mod tests {
         let bytes = &content.image.as_ref().unwrap().bytes;
         let decoded = image::load_from_memory(bytes).unwrap();
         assert_eq!(decoded.dimensions(), (256, 512));
+    }
+
+    #[test]
+    fn portable_document_preview_stages_server_bytes_for_existing_renderers() {
+        let mock = crate::portable_devices::mock::MockBackend::nextcloud();
+        let storage = mock.storage_root();
+        let mut docx = Cursor::new(Vec::new());
+        {
+            let mut archive = zip::ZipWriter::new(&mut docx);
+            archive
+                .start_file(
+                    "word/document.xml",
+                    zip::write::SimpleFileOptions::default(),
+                )
+                .unwrap();
+            archive
+                .write_all(
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+<w:p><w:r><w:t>Server document preview</w:t></w:r></w:p>
+</w:body></w:document>"#,
+                )
+                .unwrap();
+            archive.finish().unwrap();
+        }
+        let report = mock.file(&storage, "report.docx", docx.get_ref());
+        let devices: std::sync::Arc<dyn crate::portable_devices::PortableBackend> =
+            std::sync::Arc::new(mock.clone());
+        let content = super::load_for_request(
+            devices.as_ref(),
+            PreviewKey {
+                source: PreviewSource::Portable(report),
+                image_target: None,
+            },
+            "report.docx",
+        )
+        .unwrap();
+        assert!(content.text.contains("Server document preview"));
+
+        let content_stream = b"BT /F1 12 Tf 72 720 Td (Server PDF text) Tj ET\n";
+        let objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_vec(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+            format!(
+                "<< /Length {} >>\nstream\n{}endstream",
+                content_stream.len(),
+                std::str::from_utf8(content_stream).unwrap()
+            )
+            .into_bytes(),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::with_capacity(objects.len());
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+            pdf.extend_from_slice(object);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        let xref_offset = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+        pdf.extend_from_slice(b"0000000000 65535 f \n");
+        for offset in offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        let pdf_file = mock.file(&storage, "report.pdf", &pdf);
+        let pdf_content = super::load_for_request(
+            devices.as_ref(),
+            PreviewKey {
+                source: PreviewSource::Portable(pdf_file),
+                image_target: None,
+            },
+            "report.pdf",
+        )
+        .unwrap();
+        assert!(
+            pdf_content.image.is_some() || pdf_content.text.contains("Server PDF text"),
+            "server PDFs use the same rendered page or text fallback as local PDFs"
+        );
+    }
+
+    #[test]
+    fn portable_document_staging_file_is_removed_when_dropped() {
+        let staged = super::write_portable_preview_file("report.pdf", b"pdf").unwrap();
+        let path = staged.path.clone();
+        assert!(path.exists());
+        drop(staged);
+        assert!(
+            !path.exists(),
+            "dropping the preview guard removes the staged copy"
+        );
     }
 
     #[test]

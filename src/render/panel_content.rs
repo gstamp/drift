@@ -2014,6 +2014,7 @@ impl Drift {
                                 let icon_group =
                                     SharedString::from(format!("p{id}-card-icon-{idx}"));
                                 let path = row_target_path(current_dir.as_deref(), &f);
+                                let portable_target = f.portable_target.clone();
                                 let size_pending = is_folder
                                     && f.folder_totals.is_none()
                                     && path
@@ -2032,26 +2033,38 @@ impl Drift {
                                     modified_time,
                                     size_bytes,
                                 );
-                                let load_thumbnails =
-                                    thumbnail_policy_optional(path.as_deref(), &this.settings);
+                                let load_thumbnails = match portable_target.as_ref() {
+                                    Some(item) => thumbnail_policy_portable(item, &this.settings),
+                                    None => {
+                                        thumbnail_policy_optional(path.as_deref(), &this.settings)
+                                    }
+                                };
                                 let listing_thumbnail = if load_thumbnails
                                     && (is_folder || is_image_name(name.as_ref()))
                                 {
-                                    path.as_deref().and_then(|path| {
-                                        this.listing_thumbnail_for(
-                                            path,
+                                    match portable_target.as_ref() {
+                                        Some(item) => this.listing_portable_thumbnail_for(
+                                            item,
                                             modified_time,
                                             size_bytes,
                                             is_folder,
-                                        )
-                                    })
+                                        ),
+                                        None => path.as_deref().and_then(|path| {
+                                            this.listing_thumbnail_for(
+                                                path,
+                                                modified_time,
+                                                size_bytes,
+                                                is_folder,
+                                            )
+                                        }),
+                                    }
                                 } else {
                                     None
                                 };
                                 let drop_target = path.clone();
                                 let drop_is_folder = is_folder;
                                 let portable_drop_target = if is_folder {
-                                    f.portable_target.clone()
+                                    portable_target.clone()
                                 } else {
                                     None
                                 };

@@ -12,9 +12,12 @@ pub(crate) struct Thumbnails {
 }
 
 impl Thumbnails {
-    pub(crate) fn new(asset_cache_limit_bytes: usize) -> Self {
+    pub(crate) fn new(
+        asset_cache_limit_bytes: usize,
+        devices: std::sync::Arc<dyn crate::portable_devices::PortableBackend>,
+    ) -> Self {
         Self {
-            worker: crate::thumbnail_cache::new_listing_thumbnail_worker(),
+            worker: crate::thumbnail_cache::new_listing_thumbnail_worker(devices),
             cache: ListingThumbnailCache::new(asset_cache_limit_bytes),
             retired: Vec::new(),
         }

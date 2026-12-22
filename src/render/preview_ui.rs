@@ -323,8 +323,9 @@ impl Drift {
                     .map(preview::PreviewSource::Portable)
             });
         let inspector_directory = f.is_folder.then(|| full.clone()).flatten();
+        let inspector_portable = f.is_folder.then(|| f.portable_target.clone()).flatten();
         let mut inspector_loading = false;
-        let inspector_error = inspector_directory
+        let mut inspector_error = inspector_directory
             .as_deref()
             .and_then(|directory| self.backend.read_dir_error(directory));
         let kids: Vec<FileEntry> = if let Some(directory) = inspector_directory.as_ref() {
@@ -345,6 +346,36 @@ impl Drift {
             };
             inspector_loading |= self.directory_read_pending(directory)
                 || self.directory_watch.retry_pending.contains_key(directory);
+            rows
+        } else if let Some(folder) = inspector_portable.as_ref() {
+            let key = folder.key();
+            let rows = if let Some(rows) = self.datasets.get(&key) {
+                rows.clone()
+            } else if let Some(directory) =
+                self.locations.portable_device_worker.cached_directory(&key)
+            {
+                let rows = portable_devices::file_entries(folder, &directory.entries);
+                self.datasets.insert(key.clone(), rows.clone());
+                rows
+            } else {
+                self.locations
+                    .portable_device_worker
+                    .request_directory(&key);
+                inspector_loading = true;
+                Vec::new()
+            };
+            if inspector_error.is_none() {
+                inspector_error = self
+                    .locations
+                    .portable_device_worker
+                    .cached_directory(&key)
+                    .filter(|directory| directory.complete)
+                    .and_then(|directory| directory.error.clone());
+            }
+            inspector_loading |= matches!(
+                self.locations.portable_device_worker.location_state(&key),
+                crate::portable_devices::LocationState::Loading
+            );
             rows
         } else {
             Vec::new()
@@ -1259,7 +1290,9 @@ impl Drift {
                 let mut contents = Vec::with_capacity(kids.len());
                 for child in kids {
                     let child_name = child.view.name.clone();
+                    let child_is_folder = child.is_folder;
                     let target = row_target_path(inspector_directory.as_deref(), &child);
+                    let target_portable = child.portable_target.clone();
                     let shell_icon = self.resolved_shell_icon_for(
                         child_name.as_ref(),
                         child.is_folder,
@@ -1270,19 +1303,30 @@ impl Drift {
                     let child_type_name =
                         self.shell_type_name_for(child_name.as_ref(), child.is_folder);
                     let visual_path = target.clone();
-                    let load_thumbnails =
-                        thumbnail_policy_optional(visual_path.as_deref(), &self.settings);
+                    let portable_target = child.portable_target.clone();
+                    let load_thumbnails = match portable_target.as_ref() {
+                        Some(item) => thumbnail_policy_portable(item, &self.settings),
+                        None => thumbnail_policy_optional(visual_path.as_deref(), &self.settings),
+                    };
                     let listing_thumbnail = if load_thumbnails
                         && (child.is_folder || is_image_name(child_name.as_ref()))
                     {
-                        visual_path.as_deref().and_then(|path| {
-                            self.listing_thumbnail_for(
-                                path,
+                        match portable_target.as_ref() {
+                            Some(item) => self.listing_portable_thumbnail_for(
+                                item,
                                 child.modified_time,
                                 child.size_bytes,
                                 child.is_folder,
-                            )
-                        })
+                            ),
+                            None => visual_path.as_deref().and_then(|path| {
+                                self.listing_thumbnail_for(
+                                    path,
+                                    child.modified_time,
+                                    child.size_bytes,
+                                    child.is_folder,
+                                )
+                            }),
+                        }
                     } else {
                         None
                     };
@@ -1305,10 +1349,20 @@ impl Drift {
                             .hover(|style| {
                                 style.bg(bg_hover(palette)).text_color(text_main(palette))
                             })
-                            .when(target.is_some(), |element| {
+                            .when(target.is_some() || target_portable.is_some(), |element| {
                                 element.on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(path) = target.as_ref() {
                                         this.panel_reveal_path(id, path, cx);
+                                    } else if let Some(item) = target_portable.as_ref() {
+                                        if child_is_folder {
+                                            this.panel_navigate(id, &item.key(), cx);
+                                        } else if let Some(parent) = item.parent() {
+                                            this.panel_navigate(id, &parent.key(), cx);
+                                            if let Some(panel) = this.panels.get_mut(&id) {
+                                                panel.pending_selection =
+                                                    Some((item.name.clone(), true));
+                                            }
+                                        }
                                     }
                                 }))
                             })

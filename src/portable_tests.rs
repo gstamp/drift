@@ -1177,6 +1177,110 @@ fn server_compress_and_extract_work(cx: &mut TestAppContext) {
     assert!(device.mock.child(&folder, "sub - Copy").is_some());
 }
 
+/// Issue #14: a server image thumbnail decodes from the portable session.
+#[gpui_kit::test]
+fn server_image_thumbnail_decodes_from_session_bytes(cx: &mut TestAppContext) {
+    let _config = isolated_config("server-thumbnail");
+    let device = Device::nextcloud();
+    let storage = device.mock.storage_root();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        64,
+        32,
+        image::Rgba([20, 80, 160, 255]),
+    ))
+    .write_to(&mut png, image::ImageFormat::Png)
+    .unwrap();
+    let photo = device
+        .mock
+        .file(&storage, "photo.png", png.get_ref().as_slice());
+    let (_window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    view.update(cx, |this, _| {
+        assert!(this
+            .listing_portable_thumbnail_for(&photo, None, Some(png.get_ref().len() as u64), false)
+            .is_none());
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let image = view.update(cx, |this, _| {
+            this.poll_backend();
+            this.listing_portable_thumbnail_for(
+                &photo,
+                None,
+                Some(png.get_ref().len() as u64),
+                false,
+            )
+        });
+        if image.is_some() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the server image thumbnail never arrived"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Issue #14: a server folder's inspector lists its children.
+#[gpui_kit::test]
+fn server_folder_inspector_lists_children_from_the_portable_session(cx: &mut TestAppContext) {
+    let _config = isolated_config("server-inspector-children");
+    let device = Device::nextcloud();
+    let storage = device.mock.storage_root();
+    let folder = device.mock.folder(&storage, "Source");
+    device.mock.file(&folder, "inner.txt", b"inner");
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &storage);
+    cx.update(|cx| {
+        view.update(cx, |this, _| {
+            let entries = this.panel_entries(PanelId::from(0));
+            let id = entries
+                .iter()
+                .position(|entry| entry.view.name.as_ref() == "Source")
+                .unwrap();
+            let entry = entries[id].clone();
+            let panel = this.panels.get_mut(&PanelId::from(0)).unwrap();
+            let location = panel.location_of(&entry);
+            panel.selection.select_only(location);
+            panel.preview = Some(id);
+        });
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let shown = cx
+            .update_window(window, |_, window, cx| {
+                view.update(cx, |this, cx| {
+                    let pane = this.preview_pane_el(
+                        PanelId::from(0),
+                        320.0,
+                        None,
+                        crate::preview::ImageTarget::from_bounds(320.0, 400.0, 1.0),
+                        window,
+                        cx,
+                    );
+                    assert!(pane.is_some(), "the server folder preview pane renders");
+                    this.poll_backend();
+                    this.datasets.get(&folder.key()).is_some_and(|rows| {
+                        rows.iter()
+                            .any(|entry| entry.view.name.as_ref() == "inner.txt")
+                    })
+                })
+            })
+            .unwrap();
+        if shown {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the server folder inspector never listed inner.txt"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// Issue #17: Properties shows server item details in the app.
 #[gpui_kit::test]
 fn server_properties_open_in_an_in_app_dialog(cx: &mut TestAppContext) {

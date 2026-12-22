@@ -72,6 +72,34 @@ impl Drift {
         None
     }
 
+    pub(super) fn listing_portable_thumbnail_for(
+        &mut self,
+        item: &crate::portable_devices::PortableItemRef,
+        modified_time: Option<SystemTime>,
+        size_bytes: Option<u64>,
+        is_folder: bool,
+    ) -> Option<Arc<RenderImage>> {
+        let retired = self
+            .thumbnails
+            .cache
+            .set_max_bytes(self.settings.asset_cache_limit_bytes());
+        self.thumbnails.retired.extend(retired);
+
+        let key = thumbnail_cache::ListingThumbnailKey::new_portable(
+            item.clone(),
+            modified_time,
+            size_bytes,
+            is_folder,
+        );
+        if let Some(image) = self.thumbnails.cache.get(&key) {
+            return image;
+        }
+        if !self.thumbnails.worker.is_pending(&key) {
+            self.thumbnails.worker.request(key.clone(), key);
+        }
+        None
+    }
+
     pub(super) fn is_shortcut_name(name: &str) -> bool {
         name.to_ascii_lowercase().ends_with(".lnk")
     }
