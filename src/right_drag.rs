@@ -16,9 +16,19 @@
 
 use super::*;
 use crate::drag_cue::DropEffect;
+use crate::portable_devices::PortableItemRef;
+use crate::portable_transfer::PortableSource;
 
 /// Pointer travel, in logical pixels, before a right press becomes a drag.
 const RIGHT_DRAG_THRESHOLD: f32 = 6.0;
+
+/// A folder that can receive a drop: a filesystem folder or a device/server
+/// folder identified by its portable location.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DropTarget {
+    Folder(PathBuf),
+    Portable(PortableItemRef),
+}
 
 pub(crate) struct RightDrag {
     origin: Point<Pixels>,
@@ -26,15 +36,23 @@ pub(crate) struct RightDrag {
     started: bool,
     source_panel: PanelId,
     paths: Vec<PathBuf>,
+    portable: Vec<PortableSource>,
     /// The folder under the pointer, with the panel that shows it.
-    target: Option<(PanelId, PathBuf)>,
+    target: Option<(PanelId, DropTarget)>,
     /// Set when a row or background claimed this mouse move.
     claimed: bool,
 }
 
+impl RightDrag {
+    fn item_count(&self) -> usize {
+        self.paths.len() + self.portable.len()
+    }
+}
+
 pub(crate) struct DropMenu {
     paths: Vec<PathBuf>,
-    destination: PathBuf,
+    portable: Vec<PortableSource>,
+    destination: DropTarget,
     position: Point<Pixels>,
     /// What a left-button drop would have done; shown bold, run by Enter.
     default: fs::TransferMode,
@@ -68,6 +86,14 @@ impl Drift {
             .as_ref()
             .filter(|drag| drag.started)
             .map_or(&[], |drag| drag.paths.as_slice())
+    }
+
+    pub(super) fn right_drag_portable(&self) -> &[PortableSource] {
+        self.gestures
+            .right_drag
+            .as_ref()
+            .filter(|drag| drag.started)
+            .map_or(&[], |drag| drag.portable.as_slice())
     }
 
     pub(super) fn right_drag_active(&self) -> bool {
@@ -105,6 +131,7 @@ impl Drift {
                     started: false,
                     source_panel: pending.panel_id,
                     paths: Vec::new(),
+                    portable: Vec::new(),
                     target: None,
                     claimed: false,
                 });
@@ -139,12 +166,18 @@ impl Drift {
                 .map(|(path, _)| path)
                 .collect()
         };
-        if paths.is_empty() {
+        let portable = if from_recycle_bin {
+            Vec::new()
+        } else {
+            self.panel_selected_portable(panel)
+        };
+        if paths.is_empty() && portable.is_empty() {
             self.gestures.right_drag = None;
             return;
         }
         if let Some(drag) = self.gestures.right_drag.as_mut() {
             drag.paths = paths;
+            drag.portable = portable;
             drag.started = true;
         }
         // The press became a drag, so its release must not open the
@@ -154,7 +187,7 @@ impl Drift {
     }
 
     /// A folder row or panel background under a right drag claims the move.
-    fn claim_right_drop_target(&mut self, id: PanelId, folder: PathBuf, cx: &mut Context<Self>) {
+    fn claim_right_drop_target(&mut self, id: PanelId, target: DropTarget, cx: &mut Context<Self>) {
         let Some(drag) = self
             .gestures
             .right_drag
@@ -167,19 +200,19 @@ impl Drift {
             return;
         }
         drag.claimed = true;
-        let target = Some((id, folder));
+        let target = Some((id, target));
         if drag.target != target {
             drag.target = target;
             cx.notify();
         }
     }
 
-    fn right_drop_target_is(&self, id: PanelId, folder: &Path) -> bool {
+    fn right_drop_target_is(&self, id: PanelId, target: &DropTarget) -> bool {
         self.gestures
             .right_drag
             .as_ref()
             .and_then(|drag| drag.target.as_ref())
-            .is_some_and(|(panel, target)| *panel == id && target == folder)
+            .is_some_and(|(panel, current)| *panel == id && current == target)
     }
 
     /// Make a row a right-drag target: folders highlight and claim the drop,
@@ -189,19 +222,41 @@ impl Drift {
         element: E,
         id: PanelId,
         target: Option<PathBuf>,
+        portable_target: Option<PortableItemRef>,
         is_folder: bool,
         cx: &mut Context<Self>,
     ) -> E {
-        self.folder_drop_target(element, id, target, is_folder, false, cx)
+        let target = if is_folder {
+            portable_target
+                .map(DropTarget::Portable)
+                .or_else(|| target.map(DropTarget::Folder))
+        } else {
+            None
+        };
+        self.folder_drop_target_kind(element, id, target, is_folder, false, cx)
     }
 
-    /// A folder drop target shared by rows and address-bar segments: the
-    /// right-drag highlight and claim, and spring-loading (`spring_folders`).
+    /// A folder drop target shared by rows and address-bar segments.
     pub(super) fn folder_drop_target<E: InteractiveElement + Styled>(
         &self,
         element: E,
         id: PanelId,
         target: Option<PathBuf>,
+        is_folder: bool,
+        from_path_bar: bool,
+        cx: &mut Context<Self>,
+    ) -> E {
+        let target = target.filter(|_| is_folder).map(DropTarget::Folder);
+        self.folder_drop_target_kind(element, id, target, is_folder, from_path_bar, cx)
+    }
+
+    /// The right-drag highlight and claim, and spring-loading
+    /// (`spring_folders`), for a native or portable folder target.
+    fn folder_drop_target_kind<E: InteractiveElement + Styled>(
+        &self,
+        element: E,
+        id: PanelId,
+        target: Option<DropTarget>,
         is_folder: bool,
         from_path_bar: bool,
         cx: &mut Context<Self>,
@@ -218,7 +273,7 @@ impl Drift {
         };
         element.on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
             this.claim_right_drop_target(id, folder.clone(), cx);
-            this.hover_spring_folder(id, folder.clone(), from_path_bar, cx);
+            this.hover_spring_drop_target(id, folder.clone(), from_path_bar, cx);
         }))
     }
 
@@ -231,7 +286,11 @@ impl Drift {
     ) -> E {
         element.on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
             if this.right_drag_active() {
-                if let Some(folder) = this.panel_directory(id) {
+                let target = this
+                    .panel_directory(id)
+                    .map(DropTarget::Folder)
+                    .or_else(|| this.panel_portable_location(id).map(DropTarget::Portable));
+                if let Some(folder) = target {
                     this.claim_right_drop_target(id, folder, cx);
                 }
             }
@@ -251,6 +310,7 @@ impl Drift {
             if let Some((_, destination)) = drag.target {
                 self.open_drop_menu(
                     drag.paths,
+                    drag.portable,
                     destination,
                     fs::TransferMode::Move,
                     event.position,
@@ -269,16 +329,18 @@ impl Drift {
     pub(super) fn open_drop_menu(
         &mut self,
         paths: Vec<PathBuf>,
-        destination: PathBuf,
+        portable: Vec<PortableSource>,
+        destination: DropTarget,
         default: fs::TransferMode,
         position: Point<Pixels>,
     ) {
-        if paths.is_empty() {
+        if paths.is_empty() && portable.is_empty() {
             return;
         }
         self.set_context_menu(None);
         self.gestures.drop_menu = Some(DropMenu {
             paths,
+            portable,
             destination,
             position,
             default,
@@ -289,13 +351,35 @@ impl Drift {
     /// another app. Opens the menu at the pointer.
     pub(super) fn ask_drop_effect(&mut self, paths: Vec<PathBuf>, destination: PathBuf) {
         let position = self.gestures.pointer_position;
-        self.open_drop_menu(paths, destination, fs::TransferMode::Copy, position);
+        self.open_drop_menu(
+            paths,
+            Vec::new(),
+            DropTarget::Folder(destination),
+            fs::TransferMode::Copy,
+            position,
+        );
     }
 
     fn choose_drop_effect(&mut self, effect: Option<DropEffect>, cx: &mut Context<Self>) {
         if let Some(menu) = self.gestures.drop_menu.take() {
             if let Some(effect) = effect {
-                self.queue_drag_drop(menu.paths, menu.destination, effect);
+                match menu.destination {
+                    DropTarget::Folder(folder) => {
+                        if menu.portable.is_empty() {
+                            self.queue_drag_drop(menu.paths, folder, effect);
+                        } else {
+                            self.right_drop_portable_on_pc(menu.portable, &folder, effect);
+                        }
+                    }
+                    DropTarget::Portable(folder) => {
+                        self.right_drop_on_portable_folder(
+                            folder,
+                            menu.portable,
+                            menu.paths,
+                            effect,
+                        );
+                    }
+                }
             }
         }
         cx.notify();
@@ -340,7 +424,7 @@ impl Drift {
             .as_ref()
             .filter(|drag| drag.started)?;
         let (panel, _) = drag.target.as_ref()?;
-        (*panel == id).then(|| crate::drag_cue::choose_hint(drag.paths.len()))
+        (*panel == id).then(|| crate::drag_cue::choose_hint(drag.item_count()))
     }
 
     /// The ghost that follows a right drag (GPUI draws left-drag ghosts).
@@ -350,11 +434,8 @@ impl Drift {
             .right_drag
             .as_ref()
             .filter(|drag| drag.started)?;
-        let noun = if drag.paths.len() == 1 {
-            "item"
-        } else {
-            "items"
-        };
+        let items = drag.item_count();
+        let noun = if items == 1 { "item" } else { "items" };
         Some(
             div()
                 .id("right-drag-ghost")
@@ -373,7 +454,7 @@ impl Drift {
                 .text_color(rgb(0xffffff))
                 .text_sm()
                 .child(Icon::new(IconName::Menu).small())
-                .child(format!("{} {noun}", drag.paths.len()))
+                .child(format!("{items} {noun}"))
                 .into_any_element(),
         )
     }

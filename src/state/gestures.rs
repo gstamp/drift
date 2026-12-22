@@ -4,6 +4,7 @@
 
 use crate::drag_cue::DragCue;
 use crate::panels::PanelId;
+use crate::portable_devices::PortableItemRef;
 use crate::right_drag::{DropMenu, RightDrag};
 use crate::spring_folders::SpringTarget;
 use crate::{
@@ -27,6 +28,7 @@ pub(crate) struct Gestures {
     pub(crate) pointer_position: Point<Pixels>,
     pub(crate) drag_cue: Option<DragCue>,
     pub(crate) drag_sources: Vec<PathBuf>,
+    pub(crate) drag_portable_sources: Vec<PortableItemRef>,
     pub(crate) spring: Option<SpringTarget>,
     pub(crate) right_drag: Option<RightDrag>,
     pub(crate) drop_menu: Option<DropMenu>,
@@ -45,6 +47,7 @@ impl Gestures {
             pointer_position: Point::default(),
             drag_cue: None,
             drag_sources: Vec::new(),
+            drag_portable_sources: Vec::new(),
             spring: None,
             right_drag: None,
             drop_menu: None,

@@ -9,9 +9,11 @@ use crate::portable_devices::{
     StorageAccess,
 };
 use crate::tests::{fixture_dir, isolated_config, tab_test_window_with_devices};
+use crate::ViewMode;
+use gpui_kit::point;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::TestAppContext;
 use gpui_kit::{AnyWindowHandle, AppContext, Entity};
+use gpui_kit::{InputEvent as _, SharedString, TestAppContext};
 use std::sync::Arc;
 
 /// A mock phone for one test. Each test gets its own device and hands it to
@@ -1279,6 +1281,226 @@ fn server_folder_inspector_lists_children_from_the_portable_session(cx: &mut Tes
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+}
+
+/// Issue #12: right-dragging a server file onto another server panel opens
+/// the drop menu and copies or moves the item.
+#[gpui_kit::test]
+fn right_dragging_server_items_uses_the_drop_menu(cx: &mut TestAppContext) {
+    use gpui_kit::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent};
+
+    let _config = isolated_config("server-right-drag");
+    let device = Device::nextcloud();
+    let storage = device.mock.storage_root();
+    let source = device.mock.folder(&storage, "Source");
+    let destination = device.mock.folder(&storage, "Destination");
+    device.mock.file(&source, "copy.txt", b"copy");
+    device.mock.file(&source, "move.txt", b"move");
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &source);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.panels
+                .get_mut(&PanelId::from(0))
+                .unwrap()
+                .view_options
+                .view = ViewMode::Details;
+            this.split_active(PanelId::from(0), crate::SplitDir::SideBySide, window, cx);
+            this.panel_navigate(PanelId::from(1), &destination.key(), cx);
+            this.poll_backend();
+            this.active = PanelId::from(0);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    for (name, row, command) in [
+        ("copy.txt", 0usize, "drop-menu-copy"),
+        ("move.txt", 1, "drop-menu-move"),
+    ] {
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |this, _| {
+                this.poll_backend();
+                this.set_panel_selection(PanelId::from(0), &[row], None);
+            });
+            window.render_frame(cx);
+            let from = window
+                .find(SharedString::from(format!("p0-row-{row}")))
+                .bounds()
+                .center();
+            let to = window.find("p1-content-background").bounds().center();
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Right,
+                    position: from,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            for step in 0..=8 {
+                let fraction = step as f32 / 8.0;
+                window.dispatch_event(
+                    MouseMoveEvent {
+                        position: point(
+                            from.x + (to.x - from.x) * fraction,
+                            from.y + (to.y - from.y) * fraction,
+                        ),
+                        pressed_button: Some(MouseButton::Right),
+                        modifiers: Default::default(),
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.render_frame(cx);
+            }
+            assert!(window.try_find("right-drag-ghost").is_some());
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Right,
+                    position: to,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(window.try_find("drop-menu").is_some());
+            window.click(command, cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        let done = finish(cx, &view);
+        apply(cx, window, &view, done);
+        assert_eq!(
+            device
+                .mock
+                .data(&device.mock.child(&destination, name).unwrap())
+                .unwrap(),
+            if name == "copy.txt" {
+                b"copy".as_slice()
+            } else {
+                b"move".as_slice()
+            }
+        );
+    }
+    assert!(device.mock.child(&source, "copy.txt").is_some());
+    assert!(device.mock.child(&source, "move.txt").is_none());
+}
+
+/// Issue #12: resting a right drag on a server folder row springs it open.
+#[gpui_kit::test]
+fn resting_a_right_drag_on_a_server_folder_row_opens_it(cx: &mut TestAppContext) {
+    use gpui_kit::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent};
+
+    let _config = isolated_config("server-spring-folder");
+    let device = Device::nextcloud();
+    let storage = device.mock.storage_root();
+    let source = device.mock.folder(&storage, "Source");
+    let target = device.mock.folder(&storage, "Target");
+    device.mock.file(&source, "photo.txt", b"photo");
+    device.mock.file(&target, "inside.txt", b"inside");
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &source);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.panels
+                .get_mut(&PanelId::from(0))
+                .unwrap()
+                .view_options
+                .view = ViewMode::Details;
+            this.split_active(PanelId::from(0), crate::SplitDir::SideBySide, window, cx);
+            this.panels
+                .get_mut(&PanelId::from(1))
+                .unwrap()
+                .view_options
+                .view = ViewMode::Details;
+            this.panel_navigate(PanelId::from(1), &storage.key(), cx);
+            this.poll_backend();
+            this.active = PanelId::from(0);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let target_row = cx
+        .update_window(window, |_, window, cx| {
+            let row = view.update(cx, |this, _| {
+                this.poll_backend();
+                let row = this
+                    .panel_visible(PanelId::from(1))
+                    .into_iter()
+                    .position(|(_, entry)| entry.view.name.as_ref() == "Target")
+                    .unwrap();
+                this.set_panel_selection(PanelId::from(0), &[0], None);
+                row
+            });
+            window.render_frame(cx);
+            let from = window.find("p0-row-0").bounds().center();
+            let to = window
+                .find(SharedString::from(format!("p1-row-{row}")))
+                .bounds()
+                .center();
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Right,
+                    position: from,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            for step in 0..=8 {
+                let fraction = step as f32 / 8.0;
+                window.dispatch_event(
+                    MouseMoveEvent {
+                        position: point(
+                            from.x + (to.x - from.x) * fraction,
+                            from.y + (to.y - from.y) * fraction,
+                        ),
+                        pressed_button: Some(MouseButton::Right),
+                        modifiers: Default::default(),
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.render_frame(cx);
+            }
+            to
+        })
+        .unwrap();
+    cx.executor()
+        .advance_clock(crate::spring_folders::SPRING_DELAY + std::time::Duration::from_millis(50));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let view = view.read(cx);
+        assert_eq!(view.panels[&PanelId::from(1)].current, target.key());
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Right,
+                position: target_row,
+                modifiers: Default::default(),
+                click_count: 1,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.render_frame(cx);
+        if window.try_find("drop-menu").is_some() {
+            window.click("drop-menu-cancel", cx);
+        }
+    })
+    .unwrap();
 }
 
 /// Issue #17: Properties shows server item details in the app.

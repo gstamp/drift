@@ -1967,6 +1967,40 @@ impl Drift {
         self.drop_on_portable_folder(folder, portable, paths, effect);
     }
 
+    pub(super) fn right_drop_portable_on_pc(
+        &mut self,
+        portable: Vec<PortableSource>,
+        destination: &Path,
+        effect: drag_cue::DropEffect,
+    ) {
+        if portable.is_empty() {
+            return;
+        }
+        if effect == drag_cue::DropEffect::Shortcut {
+            self.chrome.status_message = Some(format!(
+                "Shortcuts to {} items aren't supported",
+                portable_devices::place_word(&portable[0].item.device_id)
+            ));
+            return;
+        }
+        let mode = if effect == drag_cue::DropEffect::Move {
+            fs::TransferMode::Move
+        } else {
+            fs::TransferMode::Copy
+        };
+        self.queue_device_to_pc(portable, destination.to_path_buf(), mode);
+    }
+
+    pub(super) fn right_drop_on_portable_folder(
+        &mut self,
+        folder: PortableItemRef,
+        portable: Vec<PortableSource>,
+        paths: Vec<PathBuf>,
+        effect: drag_cue::DropEffect,
+    ) {
+        self.drop_on_portable_folder(folder, portable, paths, effect);
+    }
+
     fn drop_on_portable_folder(
         &mut self,
         folder: PortableItemRef,
@@ -1986,11 +2020,16 @@ impl Drift {
             }
         };
         if !portable.is_empty() {
-            if mode == fs::TransferMode::Move
-                && portable
-                    .iter()
-                    .any(|item| item.item.parent().as_ref() == Some(&folder))
-            {
+            let portable = if mode == fs::TransferMode::Move {
+                portable
+                    .into_iter()
+                    .filter(|item| item.item.parent().as_ref() != Some(&folder))
+                    .collect::<Vec<_>>()
+            } else {
+                portable
+            };
+            if portable.is_empty() {
+                self.chrome.status_message = Some("The drop would not change any paths".into());
                 return;
             }
             self.queue_portable_move_within(portable, folder, mode);

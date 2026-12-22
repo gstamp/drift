@@ -605,9 +605,16 @@ impl Drift {
                     let inside = event.bounds.contains(&event.event.position);
                     if this.gestures.drag_sources.is_empty() {
                         // Once per drag, so spring-loading skips dragged folders.
-                        this.gestures.drag_sources = event.drag(cx).paths.clone();
+                        let drag = event.drag(cx);
+                        this.gestures.drag_sources = drag.paths.clone();
+                        this.gestures.drag_portable_sources = drag
+                            .portable
+                            .iter()
+                            .map(|source| source.item.clone())
+                            .collect();
                     }
-                    let items = event.drag(cx).paths.len();
+                    let drag = event.drag(cx);
+                    let items = drag.paths.len() + drag.portable.len();
                     this.track_drag_cue(id, inside, items, fs::TransferMode::Move, cx);
                 },
             ))

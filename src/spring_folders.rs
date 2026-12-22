@@ -11,12 +11,13 @@
 //! runs last, clears the target when nothing claimed the move.
 
 use super::*;
+use crate::right_drag::DropTarget;
 
 pub(crate) const SPRING_DELAY: Duration = Duration::from_millis(800);
 
 pub(crate) struct SpringTarget {
     panel: PanelId,
-    folder: PathBuf,
+    target: DropTarget,
     /// The press came from the address bar, which always navigates.
     from_path_bar: bool,
     /// Set when a folder claimed the current mouse move.
@@ -29,16 +30,30 @@ impl Drift {
         cx.has_active_drag() || self.right_drag_active()
     }
 
-    fn folder_is_being_dragged(&self, folder: &Path) -> bool {
-        self.gestures.drag_sources.iter().any(|path| path == folder)
-            || self.right_drag_paths().iter().any(|path| path == folder)
+    fn drop_target_is_being_dragged(&self, target: &DropTarget) -> bool {
+        match target {
+            DropTarget::Folder(folder) => {
+                self.gestures.drag_sources.iter().any(|path| path == folder)
+                    || self.right_drag_paths().iter().any(|path| path == folder)
+            }
+            DropTarget::Portable(item) => {
+                self.gestures
+                    .drag_portable_sources
+                    .iter()
+                    .any(|source| source.key() == item.key())
+                    || self
+                        .right_drag_portable()
+                        .iter()
+                        .any(|source| source.item.key() == item.key())
+            }
+        }
     }
 
-    /// A folder target under a drag: start (or keep) its spring timer.
-    pub(super) fn hover_spring_folder(
+    /// A folder target under a drag, native or on a device/server.
+    pub(super) fn hover_spring_drop_target(
         &mut self,
         id: PanelId,
-        folder: PathBuf,
+        target: DropTarget,
         from_path_bar: bool,
         cx: &mut Context<Self>,
     ) {
@@ -46,28 +61,34 @@ impl Drift {
             return;
         }
         if let Some(spring) = self.gestures.spring.as_mut() {
-            if spring.panel == id && spring.folder == folder {
+            if spring.panel == id && spring.target == target {
                 spring.claimed = true;
                 return;
             }
         }
-        let already_open = self
-            .panels
-            .get(&id)
-            .and_then(|panel| panel.current_path.as_deref())
-            .is_some_and(|current| current == folder);
-        if already_open || self.folder_is_being_dragged(&folder) {
+        let already_open = match &target {
+            DropTarget::Folder(folder) => self
+                .panels
+                .get(&id)
+                .and_then(|panel| panel.current_path.as_deref())
+                .is_some_and(|current| current == folder),
+            DropTarget::Portable(item) => self
+                .panels
+                .get(&id)
+                .is_some_and(|panel| panel.current == item.key()),
+        };
+        if already_open || self.drop_target_is_being_dragged(&target) {
             self.gestures.spring = None;
             return;
         }
-        let target = folder.clone();
+        let hovered = target.clone();
         let timer = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SPRING_DELAY).await;
-            let _ = this.update(cx, |this, cx| this.spring_open(id, &target, cx));
+            let _ = this.update(cx, |this, cx| this.spring_open(id, &hovered, cx));
         });
         self.gestures.spring = Some(SpringTarget {
             panel: id,
-            folder,
+            target,
             from_path_bar,
             claimed: true,
             _timer: timer,
@@ -87,27 +108,34 @@ impl Drift {
         }
     }
 
-    fn spring_open(&mut self, id: PanelId, folder: &Path, cx: &mut Context<Self>) {
+    fn spring_open(&mut self, id: PanelId, target: &DropTarget, cx: &mut Context<Self>) {
         let Some(spring) = self.gestures.spring.take() else {
             return;
         };
-        if spring.panel != id || spring.folder != folder || !self.file_drag_in_progress(cx) {
+        if spring.panel != id || spring.target != *target || !self.file_drag_in_progress(cx) {
             return;
         }
-        let tree = self
-            .panels
-            .get(&id)
-            .is_some_and(|panel| panel.view_options.view == ViewMode::Tree);
-        if tree && !spring.from_path_bar {
-            let expanded = self
-                .panels
-                .get(&id)
-                .is_some_and(|panel| panel.expanded_tree_dirs.contains(folder));
-            if !expanded {
-                self.toggle_tree_dir(id, folder.to_path_buf(), cx);
+        match target {
+            DropTarget::Folder(folder) => {
+                let tree = self
+                    .panels
+                    .get(&id)
+                    .is_some_and(|panel| panel.view_options.view == ViewMode::Tree);
+                if tree && !spring.from_path_bar {
+                    let expanded = self
+                        .panels
+                        .get(&id)
+                        .is_some_and(|panel| panel.expanded_tree_dirs.contains(folder));
+                    if !expanded {
+                        self.toggle_tree_dir(id, folder.to_path_buf(), cx);
+                    }
+                } else {
+                    self.panel_navigate_path(id, folder, cx);
+                }
             }
-        } else {
-            self.panel_navigate_path(id, folder, cx);
+            DropTarget::Portable(item) => {
+                self.panel_navigate(id, &item.key(), cx);
+            }
         }
         cx.notify();
     }

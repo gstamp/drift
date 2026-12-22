@@ -220,6 +220,7 @@ impl Render for Drift {
         if !cx.has_active_drag() {
             self.gestures.drag_cue = None;
             self.gestures.drag_sources.clear();
+            self.gestures.drag_portable_sources.clear();
             self.sidebar_state.bookmark_drag_from = None;
             self.sidebar_state.file_drag_has_folder = false;
         }
