@@ -5,7 +5,8 @@ use super::{drag_cue, file_history, file_operations, fs, Drift, FileDrag, NamePr
 use crate::panels::PanelId;
 use crate::portable_devices::mock::MockBackend;
 use crate::portable_devices::{
-    PortableBackend, PortableDevice, PortableError, PortableItemRef, PortableSession, StorageAccess,
+    DeviceCaps, PortableBackend, PortableDevice, PortableError, PortableItemRef, PortableSession,
+    StorageAccess,
 };
 use crate::tests::{fixture_dir, isolated_config, tab_test_window_with_devices};
 use gpui_kit::test::TestWindowExt;
@@ -542,6 +543,11 @@ fn a_filter_that_hides_device_rows_offers_clear_filters(cx: &mut TestAppContext)
 fn copy_paste_between_server_folders_copies_and_undo_removes_the_copy(cx: &mut TestAppContext) {
     let _config = isolated_config("server-copy-paste");
     let device = Device::nextcloud();
+    device.mock.set_caps(DeviceCaps {
+        move_objects: true,
+        copy_objects: true,
+        recursive_delete: true,
+    });
     let storage = device.mock.storage_root();
     let source = device.mock.folder(&storage, "Source");
     let destination = device.mock.folder(&storage, "Destination");
@@ -590,6 +596,115 @@ fn copy_paste_between_server_folders_copies_and_undo_removes_the_copy(cx: &mut T
         ["report.txt"],
         "undo keeps the original"
     );
+
+    cx.update(|cx| {
+        view.update(cx, |this, _| {
+            this.queue_file_history(file_history::HistoryDirection::Redo)
+        });
+    });
+    let redone = finish(cx, &view);
+    apply(cx, window, &view, redone);
+    let recopied = device
+        .mock
+        .child(&destination, "report.txt")
+        .expect("redo recreates the copied server item");
+    assert_eq!(device.mock.data(&recopied).unwrap(), b"report");
+    assert_eq!(device.mock.names(&source), ["report.txt"]);
+}
+
+/// Issue #16: redo also recreates a streamed copy on a device without native
+/// copy support.
+#[gpui_kit::test]
+fn phone_copy_history_undo_and_redo_restore_the_copy(cx: &mut TestAppContext) {
+    let _config = isolated_config("phone-copy-redo");
+    let device = Device::attach();
+    let storage = device.mock.storage_root();
+    let source = device.mock.folder(&storage, "Source");
+    let destination = device.mock.folder(&storage, "Destination");
+    device.mock.file(&source, "photo.jpg", b"photo");
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &source);
+    select(cx, &view, &["photo.jpg"]);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| this.run_action("file.copy", window, cx));
+    })
+    .unwrap();
+    open(cx, window, &view, &destination);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| this.run_action("file.paste", window, cx));
+    })
+    .unwrap();
+    let done = finish(cx, &view);
+    apply(cx, window, &view, done);
+    assert_eq!(device.mock.names(&destination), ["photo.jpg"]);
+
+    for direction in [
+        file_history::HistoryDirection::Undo,
+        file_history::HistoryDirection::Redo,
+    ] {
+        cx.update(|cx| {
+            view.update(cx, |this, _| this.queue_file_history(direction));
+        });
+        let done = finish(cx, &view);
+        apply(cx, window, &view, done);
+    }
+    let recopied = device
+        .mock
+        .child(&destination, "photo.jpg")
+        .expect("redo recreates the streamed copy");
+    assert_eq!(device.mock.data(&recopied).unwrap(), b"photo");
+    assert_eq!(device.mock.names(&source), ["photo.jpg"]);
+}
+
+/// Issue #16: a failed within-server copy offers Retry, and Retry reuses the
+/// conflict answer from the original attempt.
+#[gpui_kit::test]
+fn failed_server_copy_offers_retry_and_reuses_the_conflict_answer(cx: &mut TestAppContext) {
+    let _config = isolated_config("server-copy-retry");
+    let device = Device::nextcloud();
+    let storage = device.mock.storage_root();
+    let source = device.mock.folder(&storage, "Source");
+    let destination = device.mock.folder(&storage, "Destination");
+    device.mock.file(&source, "report.txt", b"new content");
+    device.mock.file(&destination, "report.txt", b"old content");
+    let (window, view) =
+        tab_test_window_with_devices(cx, Box::new(fs::MockBackend::default()), device.devices());
+    open(cx, window, &view, &source);
+    select(cx, &view, &["report.txt"]);
+    let sources = cx.update(|cx| view.read(cx).panel_selected_portable(PanelId::from(0)));
+    let answers = std::collections::HashMap::from([(
+        std::path::PathBuf::from(sources[0].item.display_path()),
+        crate::fs::ConflictChoice::Replace,
+    )]);
+    device.mock.disconnect_after_bytes(4);
+    view.update(cx, |this, _| {
+        this.queue_portable_move_within_resolved(
+            sources.clone(),
+            destination.clone(),
+            fs::TransferMode::Copy,
+            Some(answers),
+        );
+    });
+    let failed = finish(cx, &view);
+    let retry = failed
+        .details
+        .as_ref()
+        .and_then(|details| details.retry.clone())
+        .expect("a failed within-server copy offers Retry");
+    assert_eq!(retry.portable_sources.len(), 1);
+    assert!(retry.conflict_resolution.is_some());
+    apply(cx, window, &view, failed);
+
+    device.mock.plug_in();
+    view.update(cx, |this, _| {
+        assert!(this.retry_portable_transfer(&retry));
+    });
+    let done = finish(cx, &view);
+    apply(cx, window, &view, done);
+    let replaced = device.mock.child(&destination, "report.txt").unwrap();
+    assert_eq!(device.mock.data(&replaced).unwrap(), b"new content");
+    assert_eq!(device.mock.names(&destination), ["report.txt"]);
 }
 
 /// Issue #8: `file.copy-next-panel` between two server-folder panels.

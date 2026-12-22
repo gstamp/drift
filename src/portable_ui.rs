@@ -297,6 +297,7 @@ pub(crate) fn device_to_pc_work(
         portable_sources: result.retry_items.clone(),
         destination: operation_recovery::TransferDestination::Folder(destination.clone()),
         mode,
+        conflict_resolution: None,
         pending_generation: None,
     });
     // Undo of a copy recycles the new files. A move off a device cannot be
@@ -372,6 +373,7 @@ pub(crate) fn pc_to_device_work(
         portable_sources: Vec::new(),
         destination: operation_recovery::TransferDestination::Portable(destination.clone()),
         mode,
+        conflict_resolution: None,
         pending_generation: None,
     });
     // Undo deletes the copies from the device; the originals are still on
@@ -454,10 +456,8 @@ fn within_work(
         }
         Outcome::Done(result) => result,
     };
-    let (verb, label, changes): (&str, &str, Vec<file_history::FileHistoryItem>) = match mode {
-        fs::TransferMode::Copy => (
-            "Copied",
-            "Copy",
+    let copied_history = || {
+        if result.copied.is_empty() {
             result
                 .created
                 .iter()
@@ -469,8 +469,25 @@ fn within_work(
                         },
                     ))
                 })
-                .collect(),
-        ),
+                .collect()
+        } else {
+            result
+                .copied
+                .iter()
+                .map(|(source, destination, name)| {
+                    file_history::FileHistoryItem::Portable(Box::new(
+                        transfer::PortableChange::Copied {
+                            source: source.clone(),
+                            destination: destination.clone(),
+                            name: name.clone(),
+                        },
+                    ))
+                })
+                .collect()
+        }
+    };
+    let (verb, label, changes): (&str, &str, Vec<file_history::FileHistoryItem>) = match mode {
+        fs::TransferMode::Copy => ("Copied", "Copy", copied_history()),
         fs::TransferMode::Move => (
             "Moved",
             "Move",
@@ -488,11 +505,19 @@ fn within_work(
                 .collect(),
         ),
     };
+    let retry = Some(operation_recovery::TransferRetry {
+        paths: Vec::new(),
+        portable_sources: result.retry_items.clone(),
+        destination: operation_recovery::TransferDestination::Portable(destination),
+        mode,
+        conflict_resolution: resolution.clone(),
+        pending_generation: None,
+    });
     completion(
         backend.as_ref(),
         result,
         verb,
-        None,
+        retry,
         Some((label, changes)),
         Vec::new(),
     )
@@ -520,21 +545,47 @@ fn duplicate_work(
         }
         Outcome::Done(result) => result,
     };
-    let changes = result
-        .created
-        .iter()
-        .map(|(parent, name)| {
-            file_history::FileHistoryItem::Portable(Box::new(transfer::PortableChange::Created {
-                parent: parent.clone(),
-                name: name.clone(),
-            }))
-        })
-        .collect();
+    let changes = if result.copied.is_empty() {
+        result
+            .created
+            .iter()
+            .map(|(parent, name)| {
+                file_history::FileHistoryItem::Portable(Box::new(
+                    transfer::PortableChange::Created {
+                        parent: parent.clone(),
+                        name: name.clone(),
+                    },
+                ))
+            })
+            .collect()
+    } else {
+        result
+            .copied
+            .iter()
+            .map(|(source, destination, name)| {
+                file_history::FileHistoryItem::Portable(Box::new(
+                    transfer::PortableChange::Copied {
+                        source: source.clone(),
+                        destination: destination.clone(),
+                        name: name.clone(),
+                    },
+                ))
+            })
+            .collect()
+    };
+    let retry = Some(operation_recovery::TransferRetry {
+        paths: Vec::new(),
+        portable_sources: result.retry_items.clone(),
+        destination: operation_recovery::TransferDestination::Portable(destination),
+        mode: fs::TransferMode::Copy,
+        conflict_resolution: None,
+        pending_generation: None,
+    });
     completion(
         backend.as_ref(),
         result,
         "Copied",
-        None,
+        retry,
         Some(("Duplicate", changes)),
         Vec::new(),
     )
@@ -1080,8 +1131,18 @@ impl Drift {
         destination: PortableItemRef,
         mode: fs::TransferMode,
     ) {
+        let _ = self.queue_portable_move_within_resolved(items, destination, mode, None);
+    }
+
+    pub(super) fn queue_portable_move_within_resolved(
+        &mut self,
+        items: Vec<PortableSource>,
+        destination: PortableItemRef,
+        mode: fs::TransferMode,
+        resolution: Option<fs::ConflictResolution>,
+    ) -> bool {
         if items.is_empty() {
-            return;
+            return false;
         }
         if mode == fs::TransferMode::Move
             && items
@@ -1091,13 +1152,13 @@ impl Drift {
             for location in items.iter().filter_map(|item| item.item.parent()) {
                 if let Err(message) = self.portable_storage_deletable(&location) {
                     self.chrome.status_message = Some(format!("{message}. Copy them instead"));
-                    return;
+                    return false;
                 }
             }
         }
         if let Err(message) = self.portable_storage_writable(&destination) {
             self.chrome.status_message = Some(message.to_string());
-            return;
+            return false;
         }
         let title = match mode {
             fs::TransferMode::Copy => format!("Copying {}", describe(&items)),
@@ -1108,8 +1169,8 @@ impl Drift {
         let panel = self.portable_job_panel(&destination);
         let devices = self.locations.devices.clone();
         self.submit_job(title, detail, panel, Some(key), (&[], false), move || {
-            within_work(devices, items, destination, mode, None)
-        });
+            within_work(devices, items, destination, mode, resolution)
+        })
     }
 
     fn queue_portable_duplicate(
@@ -1194,6 +1255,16 @@ impl Drift {
         retry: &operation_recovery::TransferRetry,
     ) -> bool {
         match &retry.destination {
+            operation_recovery::TransferDestination::Portable(folder)
+                if !retry.portable_sources.is_empty() =>
+            {
+                self.queue_portable_move_within_resolved(
+                    retry.portable_sources.clone(),
+                    folder.clone(),
+                    retry.mode,
+                    retry.conflict_resolution.clone(),
+                )
+            }
             operation_recovery::TransferDestination::Portable(folder) => {
                 self.queue_pc_to_device(retry.paths.clone(), folder.clone(), retry.mode);
                 true

@@ -318,6 +318,7 @@ fn run_transfer_resolved(
                         portable_sources: Vec::new(),
                         destination: destination.clone(),
                         mode,
+                        conflict_resolution: None,
                         pending_generation: pending_transfer_generation,
                     },
                 );
@@ -380,6 +381,7 @@ fn run_transfer_resolved(
         portable_sources: Vec::new(),
         destination,
         mode,
+        conflict_resolution: None,
         pending_generation: pending_transfer_generation,
     });
     let completed_count = report.completed;
@@ -853,6 +855,7 @@ mod tests {
                 portable_sources: Vec::new(),
                 destination: TransferDestination::Folder(destination.clone()),
                 mode: fs::TransferMode::Copy,
+                conflict_resolution: None,
                 pending_generation: Some(17),
             }),
             MutationImpact::Unknown,
