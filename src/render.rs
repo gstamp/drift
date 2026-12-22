@@ -1294,7 +1294,7 @@ impl Render for Drift {
                                 .map(|hit| (hit.path.clone(), hit.is_folder));
                             if let Some((path, is_folder)) = selected_path {
                                 this.close_search_overlay();
-                                this.panel_reveal_known_path(active, &path, is_folder, cx);
+                                this.panel_reveal_search_result(active, &path, is_folder, cx);
                                 window.focus(&this.chrome.focus_handle, cx);
                             }
                             return;

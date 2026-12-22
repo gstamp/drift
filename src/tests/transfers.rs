@@ -727,6 +727,7 @@ fn goto_index_progress_bumps_the_revision_only_when_the_index_changed(cx: &mut T
             crate::goto_index::GoToIndexKey::Configure,
             crate::goto_index::GoToIndexOp::Configure {
                 roots: vec![root.to_path_buf()],
+                portable_roots: Vec::new(),
                 show_hidden: false,
                 show_system: false,
             },

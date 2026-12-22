@@ -8,6 +8,8 @@ use super::{
 use crate::content_index::{ContentIndexKey, ContentIndexOp, ContentIndexReply};
 use crate::goto_index::{GoToIndexKey, GoToIndexOp, GoToIndexReply};
 use crate::overlay::Overlay;
+use crate::portable_devices::{self, PortableItemRef};
+use crate::portable_search::{PortableSearchKey, PortableSearchOp, PortableSearchReply};
 use gpui_kit::Context;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -19,8 +21,20 @@ impl Drift {
         self.search_state
             .content_index
             .request(ContentIndexKey::Configure, ContentIndexOp::Clear);
+        if let Some(cancel) = self.search_state.portable_search_cancel.take() {
+            cancel.store(true, AtomicOrdering::Relaxed);
+        }
+        self.search_state
+            .portable_search
+            .request(PortableSearchKey::Clear, PortableSearchOp::Clear);
+        self.search_state
+            .goto_index
+            .request(GoToIndexKey::Clear, GoToIndexOp::Clear);
+        self.search_state.goto_configured = None;
         // The clear dropped the index's roots, so the next configure must send them again.
         self.search_state.content_configured = None;
+        self.search_state.portable_search_configured = None;
+        self.search_state.portable_search_error = None;
         if self.overlays.is(Overlay::Search) {
             self.ensure_search_indexed();
         }
@@ -50,7 +64,13 @@ impl Drift {
         let root = self
             .panels
             .get(&self.active)
-            .and_then(|panel| panel.current_path.clone())
+            .map(|panel| {
+                if portable_devices::parse_location_key(&panel.current).is_some() {
+                    PathBuf::from(&panel.current)
+                } else {
+                    panel.current_path.clone().unwrap_or_else(fs::default_root)
+                }
+            })
             .unwrap_or_else(fs::default_root);
         SearchQueryKey {
             root,
@@ -71,14 +91,26 @@ impl Drift {
 
     pub(super) fn start_search_query(&mut self, key: SearchQueryKey) {
         let cancel = Arc::new(AtomicBool::new(false));
-        let sent = self.search_state.content_index.request(
-            ContentIndexKey::Query,
-            ContentIndexOp::Query {
-                generation: self.search_state.query_generation,
-                key,
-                cancel: Arc::clone(&cancel),
-            },
-        );
+        let portable_root = portable_devices::parse_location_key(&key.root.to_string_lossy());
+        let sent = if portable_root.is_some() {
+            self.search_state.portable_search.request(
+                PortableSearchKey::Query,
+                PortableSearchOp::Query {
+                    generation: self.search_state.query_generation,
+                    key,
+                    cancel: Arc::clone(&cancel),
+                },
+            )
+        } else {
+            self.search_state.content_index.request(
+                ContentIndexKey::Query,
+                ContentIndexOp::Query {
+                    generation: self.search_state.query_generation,
+                    key,
+                    cancel: Arc::clone(&cancel),
+                },
+            )
+        };
         if !sent {
             return;
         }
@@ -146,6 +178,41 @@ impl Drift {
                         }
                         changed = true;
                     }
+                }
+            }
+        }
+        for (_, reply) in self.search_state.portable_search.drain() {
+            match reply {
+                PortableSearchReply::Configured {
+                    root_key,
+                    show_hidden,
+                    show_system,
+                    error,
+                } => {
+                    if !root_key.is_empty() {
+                        let root = PathBuf::from(root_key);
+                        if self.search_state.portable_search_configured.as_ref()
+                            == Some(&(root.clone(), show_hidden, show_system))
+                        {
+                            self.search_state.portable_search_error =
+                                error.map(|message| (root, message));
+                        }
+                    }
+                    changed = true;
+                }
+                PortableSearchReply::Query {
+                    generation,
+                    key,
+                    results,
+                } => {
+                    self.search_state.query_pending = false;
+                    self.search_state.query_cancel = None;
+                    if generation == self.search_state.query_generation
+                        && self.search_state.query_key.as_ref() == Some(&key)
+                    {
+                        self.search_state.query_results = Some((key, results));
+                    }
+                    changed = true;
                 }
             }
         }
@@ -316,6 +383,16 @@ impl Drift {
     }
 
     fn goto_search_roots(&self) -> Vec<PathBuf> {
+        // On a portable/server panel the active scope is the server folder;
+        // indexing local drives as well would crowd out its matches and scan
+        // unrelated disks.
+        if self
+            .panels
+            .get(&self.active)
+            .is_some_and(|panel| portable_devices::parse_location_key(&panel.current).is_some())
+        {
+            return Vec::new();
+        }
         let active_root = self
             .panels
             .get(&self.active)
@@ -350,10 +427,22 @@ impl Drift {
         roots
     }
 
+    fn goto_portable_roots(&self) -> Vec<PortableItemRef> {
+        self.panels
+            .get(&self.active)
+            .and_then(|panel| portable_devices::parse_location_key(&panel.current))
+            .into_iter()
+            .collect()
+    }
+
     fn ensure_goto_search_indexed(&mut self) {
         let roots = self.goto_search_roots();
-        if self.search_state.goto_scope_roots != roots {
+        let portable_roots = self.goto_portable_roots();
+        if self.search_state.goto_scope_roots != roots
+            || self.search_state.goto_scope_portable_roots != portable_roots
+        {
             self.search_state.goto_scope_roots = roots.clone();
+            self.search_state.goto_scope_portable_roots = portable_roots.clone();
             self.search_state.goto_revision = self.search_state.goto_revision.wrapping_add(1);
             self.search_state.goto_results = None;
             self.invalidate_goto_search_query();
@@ -361,13 +450,18 @@ impl Drift {
         let show_hidden = self.settings.show_hidden;
         let show_system = self.settings.show_system_files;
         let visibility = (show_hidden, show_system);
-        let configured = self
-            .search_state
-            .goto_configured
-            .as_ref()
-            .map(|(configured_roots, hidden, system)| (configured_roots, (*hidden, *system)));
-        if configured != Some((&roots, visibility)) {
-            let visibility_changed = configured.map(|(_, previous)| previous) != Some(visibility);
+        let configured = self.search_state.goto_configured.as_ref().map(
+            |(configured_roots, configured_portable_roots, hidden, system)| {
+                (
+                    configured_roots,
+                    configured_portable_roots,
+                    (*hidden, *system),
+                )
+            },
+        );
+        if configured != Some((&roots, &portable_roots, visibility)) {
+            let visibility_changed =
+                configured.map(|(_, _, previous)| previous) != Some(visibility);
             if visibility_changed {
                 self.search_state.goto_revision = self.search_state.goto_revision.wrapping_add(1);
                 self.search_state.goto_results = None;
@@ -377,11 +471,13 @@ impl Drift {
                 GoToIndexKey::Configure,
                 GoToIndexOp::Configure {
                     roots: roots.clone(),
+                    portable_roots: portable_roots.clone(),
                     show_hidden,
                     show_system,
                 },
             );
-            self.search_state.goto_configured = Some((roots, show_hidden, show_system));
+            self.search_state.goto_configured =
+                Some((roots, portable_roots, show_hidden, show_system));
         }
     }
 
@@ -496,14 +592,22 @@ impl Drift {
                 {
                     continue;
                 }
-                let Some(rank) = goto_match_rank(query, &row.name, &path) else {
+                let portable_item = portable_devices::parse_location_key(&path);
+                let match_path = portable_item
+                    .as_ref()
+                    .map(PortableItemRef::display_path)
+                    .unwrap_or_else(|| path.clone());
+                let Some(rank) = goto_match_rank(query, &row.name, &match_path) else {
                     continue;
                 };
-                let detail = row
-                    .path
-                    .parent()
-                    .map(|parent| parent.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                let portable_detail =
+                    portable_item.map(|item| item.parent().unwrap_or(item).display_path());
+                let detail = portable_detail.unwrap_or_else(|| {
+                    row.path
+                        .parent()
+                        .map(|parent| parent.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                });
                 ranked.push((
                     rank,
                     GoToSuggestion::path(path, row.name.clone(), detail, row.is_folder),
@@ -711,6 +815,10 @@ impl Drift {
             self.panel_navigate(self.active, "This PC", cx);
             return;
         }
+        if let Some(item) = portable_devices::parse_location_key(&expanded) {
+            self.goto_activate_portable_item(item, true, reveal_in_panel, window, cx);
+            return;
+        }
         let typed = std::path::PathBuf::from(&expanded);
         let is_recycle_bin = is_recycle_bin_input(&expanded);
         let looks_like_path = is_recycle_bin
@@ -726,13 +834,24 @@ impl Drift {
             self.goto_confirm_target(target, reveal_in_panel, window, cx);
             return;
         }
+        let suggestions = self.goto_visible_suggestions();
+        let chosen = suggestions
+            .get(self.goto_state.sel.min(suggestions.len().saturating_sub(1)))
+            .cloned();
         let dest = if let Some(place) = fs::resolve_place(&expanded) {
             Some(place.to_string_lossy().into_owned())
         } else {
-            self.goto_completions().get(self.goto_state.sel).cloned()
+            chosen.as_ref().map(|suggestion| suggestion.path.clone())
         };
         if let Some(d) = dest {
-            self.goto_confirm_target(PathBuf::from(d), reveal_in_panel, window, cx);
+            if let Some(item) = portable_devices::parse_location_key(&d) {
+                let is_folder = chosen
+                    .as_ref()
+                    .is_some_and(|suggestion| suggestion.is_folder);
+                self.goto_activate_portable_item(item, is_folder, reveal_in_panel, window, cx);
+            } else {
+                self.goto_confirm_target(PathBuf::from(d), reveal_in_panel, window, cx);
+            }
         } else if self.goto_suggestions_loading() {
             self.chrome.status_message = Some("Folder suggestions are still loading".into());
         } else {
@@ -759,7 +878,35 @@ impl Drift {
             self.panel_navigate(self.active, "This PC", cx);
             return;
         }
+        if let Some(item) = portable_devices::parse_location_key(&suggestion.path) {
+            self.goto_activate_portable_item(
+                item,
+                suggestion.is_folder,
+                reveal_in_panel,
+                window,
+                cx,
+            );
+            return;
+        }
         self.goto_confirm_target(PathBuf::from(suggestion.path), reveal_in_panel, window, cx);
+    }
+
+    fn goto_activate_portable_item(
+        &mut self,
+        item: PortableItemRef,
+        is_folder: bool,
+        reveal_in_panel: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_overlay_if(Overlay::GoTo);
+        self.invalidate_goto_search_query();
+        window.focus(&self.chrome.focus_handle, cx);
+        if is_folder && !reveal_in_panel {
+            self.panel_navigate(self.active, &item.key(), cx);
+        } else {
+            self.panel_reveal_portable_item(self.active, &item, false, cx);
+        }
     }
 
     pub(super) fn goto_complete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -772,6 +919,7 @@ impl Drift {
         };
         if candidate.is_folder
             && !candidate.path.eq_ignore_ascii_case("This PC")
+            && portable_devices::parse_location_key(&candidate.path).is_none()
             && !candidate.path.ends_with(['\\', '/'])
         {
             candidate.path.push(std::path::MAIN_SEPARATOR);
@@ -790,13 +938,43 @@ impl Drift {
 
 impl Drift {
     pub(super) fn ensure_search_indexed(&mut self) {
+        let show_hidden = self.settings.show_hidden;
+        let show_system = self.settings.show_system_files;
+        let portable = self
+            .panels
+            .get(&self.active)
+            .filter(|panel| portable_devices::parse_location_key(&panel.current).is_some());
+        if let Some(panel) = portable {
+            let root = PathBuf::from(&panel.current);
+            let configured = (root.clone(), show_hidden, show_system);
+            if self.search_state.portable_search_configured.as_ref() == Some(&configured) {
+                return;
+            }
+            if let Some(item) = portable_devices::parse_location_key(&panel.current) {
+                if let Some(previous) = self.search_state.portable_search_cancel.take() {
+                    previous.store(true, AtomicOrdering::Relaxed);
+                }
+                let cancel = Arc::new(AtomicBool::new(false));
+                self.search_state.portable_search.request(
+                    PortableSearchKey::Configure,
+                    PortableSearchOp::Configure {
+                        root: item,
+                        show_hidden,
+                        show_system,
+                        cancel: Some(Arc::clone(&cancel)),
+                    },
+                );
+                self.search_state.portable_search_cancel = Some(cancel);
+                self.search_state.portable_search_error = None;
+                self.search_state.portable_search_configured = Some(configured);
+            }
+            return;
+        }
         let root = self
             .panels
             .get(&self.active)
             .and_then(|p| p.current_path.clone())
             .unwrap_or_else(fs::default_root);
-        let show_hidden = self.settings.show_hidden;
-        let show_system = self.settings.show_system_files;
         if self.search_state.content_configured.as_ref()
             == Some(&(root.clone(), show_hidden, show_system))
         {
@@ -816,7 +994,7 @@ impl Drift {
 
 /// The second line of a Go To suggestion: the path for a PC folder, or the
 /// readable place for a phone or server folder rather than its internal key.
-fn location_detail(path: &str) -> String {
+pub(super) fn location_detail(path: &str) -> String {
     crate::portable_devices::parse_location_key(path)
         .map(|item| item.display_path())
         .unwrap_or_else(|| path.to_string())

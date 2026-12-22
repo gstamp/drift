@@ -186,11 +186,28 @@ impl Drift {
                 let Some(panel) = self.panels.get(&active) else {
                     return;
                 };
+                let portable_server = crate::portable_devices::parse_location_key(&panel.current)
+                    .is_some_and(|location| crate::webdav::is_server_device(&location.device_id));
                 if panel
                     .current_path
                     .as_deref()
                     .is_none_or(fs::is_recycle_bin_path)
                 {
+                    if portable_server {
+                        if self.search_state.portable_search_error.take().is_some() {
+                            self.search_state.portable_search_configured = None;
+                        }
+                        self.close_overlays();
+                        self.open_overlay(Overlay::Search);
+                        self.search_offset = 0;
+                        self.search_sel = 0;
+                        self.search_selected_path = None;
+                        self.search_scroll_target = Some(0);
+                        self.ensure_search_indexed();
+                        let h = self.search.input.read(cx).focus_handle(cx);
+                        window.focus(&h, cx);
+                        cx.notify();
+                    }
                     return;
                 }
                 let recursive = panel.listing.include_subfolders;
@@ -210,6 +227,9 @@ impl Drift {
                 cx.notify();
             }
             "search.fuzzy" => {
+                if self.search_state.portable_search_error.take().is_some() {
+                    self.search_state.portable_search_configured = None;
+                }
                 self.close_overlays();
                 self.open_overlay(Overlay::Search);
                 self.search_offset = 0;

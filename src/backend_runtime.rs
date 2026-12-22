@@ -175,16 +175,17 @@ impl Drift {
                                     )
                                 })
                                 .unwrap_or_default();
-                            self.datasets.insert(key, rows);
+                            self.datasets.insert(key.clone(), rows);
                         }
                     } else {
                         let rows = portable_devices::file_entries(&location, &entries);
                         if replace {
-                            self.datasets.insert(key, rows);
+                            self.datasets.insert(key.clone(), rows);
                         } else {
-                            self.datasets.entry(key).or_default().extend(rows);
+                            self.datasets.entry(key.clone()).or_default().extend(rows);
                         }
                     }
+                    self.apply_pending_portable_selection(&key);
                     changed = true;
                 }
             }
