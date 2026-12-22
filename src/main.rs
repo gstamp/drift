@@ -722,6 +722,17 @@ fn thumbnail_policy_optional(path: Option<&Path>, settings: &config::Settings) -
     path.is_some_and(|path| thumbnail_policy(path, settings))
 }
 
+fn thumbnail_policy_portable(
+    item: &portable_devices::PortableItemRef,
+    settings: &config::Settings,
+) -> bool {
+    if crate::webdav::is_server_device(&item.device_id) {
+        settings.load_thumbnails_network
+    } else {
+        settings.load_thumbnails_removable
+    }
+}
+
 /// Icon plus tint for a file or folder. Common file types receive a semantic
 /// glyph while image files use their actual thumbnail where available.
 fn file_icon_for(name: &str, is_folder: bool, palette: config::Resolved) -> (IconName, Rgba) {
@@ -1865,7 +1876,10 @@ impl Drift {
             backend,
             datasets,
             previews: state::previews::Previews::new(devices.clone()),
-            thumbnails: state::thumbnails::Thumbnails::new(settings.asset_cache_limit_bytes()),
+            thumbnails: state::thumbnails::Thumbnails::new(
+                settings.asset_cache_limit_bytes(),
+                devices.clone(),
+            ),
             git: state::git::Git::new(),
             shell_assets: state::shell_assets::ShellAssets::new(settings.asset_cache_limit_bytes()),
             size_update_task: None,
@@ -2009,6 +2023,7 @@ impl Drift {
             .spawn(|| {
                 archives::cleanup_cache();
                 portable_ui::cleanup_cache();
+                preview::cleanup_cache();
             });
         apply_window_round_corners(window, app.settings.round_corners);
         app

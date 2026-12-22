@@ -99,6 +99,7 @@ pub fn register_freshness(path: &Path, modified: Option<SystemTime>, size_bytes:
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ListingThumbnailKey {
     path: PathBuf,
+    portable: Option<crate::portable_devices::PortableItemRef>,
     modified: Option<SystemTime>,
     size_bytes: Option<u64>,
     is_folder: bool,
@@ -113,6 +114,22 @@ impl ListingThumbnailKey {
     ) -> Self {
         Self {
             path,
+            portable: None,
+            modified,
+            size_bytes,
+            is_folder,
+        }
+    }
+
+    pub fn new_portable(
+        item: crate::portable_devices::PortableItemRef,
+        modified: Option<SystemTime>,
+        size_bytes: Option<u64>,
+        is_folder: bool,
+    ) -> Self {
+        Self {
+            path: PathBuf::from(item.key()),
+            portable: Some(item),
             modified,
             size_bytes,
             is_folder,
@@ -127,17 +144,57 @@ impl ListingThumbnailKey {
 pub type ListingThumbnailWorker =
     Worker<ListingThumbnailKey, ListingThumbnailKey, Option<Arc<RenderImage>>>;
 
-pub fn new_listing_thumbnail_worker() -> ListingThumbnailWorker {
+pub fn new_listing_thumbnail_worker(
+    devices: Arc<dyn crate::portable_devices::PortableBackend>,
+) -> ListingThumbnailWorker {
     ListingThumbnailWorker::bounded(
         "drift-listing-thumbnails",
         MAX_LISTING_THUMBNAIL_REQUESTS,
-        |key: ListingThumbnailKey| load_listing_thumbnail(&key),
+        move |key: ListingThumbnailKey| load_listing_thumbnail(&key, devices.as_ref()),
     )
 }
 
-fn load_listing_thumbnail(key: &ListingThumbnailKey) -> Option<Arc<RenderImage>> {
+fn load_portable_listing_thumbnail(
+    key: &ListingThumbnailKey,
+    backend: &dyn crate::portable_devices::PortableBackend,
+    target: &crate::portable_devices::PortableItemRef,
+) -> Option<Arc<RenderImage>> {
+    use image::ImageDecoder as _;
+    if key.is_folder || !crate::is_image_name(&target.name) {
+        return None;
+    }
+    let (bytes, truncated) =
+        crate::portable_devices::read_preview_bytes(backend, target, 32 * 1_048_576, true).ok()?;
+    if truncated {
+        return None;
+    }
+    let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut decoder = reader.into_decoder().ok()?;
+    let orientation = decoder.orientation().ok()?;
+    let mut decoded = image::DynamicImage::from_decoder(decoder).ok()?;
+    decoded.apply_orientation(orientation);
+    let mut bitmap = decoded
+        .thumbnail(LISTING_THUMBNAIL_SIZE, LISTING_THUMBNAIL_SIZE)
+        .to_rgba8();
+    for pixel in bitmap.pixels_mut() {
+        let [red, green, blue, alpha] = pixel.0;
+        pixel.0 = [blue, green, red, alpha];
+    }
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(bitmap)])))
+}
+
+fn load_listing_thumbnail(
+    key: &ListingThumbnailKey,
+    backend: &dyn crate::portable_devices::PortableBackend,
+) -> Option<Arc<RenderImage>> {
     use crate::shell_previews::{self, ShellImageKind};
     use image::ImageDecoder as _;
+
+    if let Some(target) = &key.portable {
+        return load_portable_listing_thumbnail(key, backend, target);
+    }
 
     if crate::archives::is_member(&key.path) {
         if key.is_folder {
@@ -547,7 +604,9 @@ mod tests {
         .unwrap();
 
         let key = ListingThumbnailKey::new(path, None, Some(1), false);
-        let thumbnail = load_listing_thumbnail(&key).expect("generated image is previewable");
+        let backend = crate::portable_devices::default_backend();
+        let thumbnail =
+            load_listing_thumbnail(&key, backend.as_ref()).expect("generated image is previewable");
         let source_bytes = 1024 * 512 * 4;
         assert!(thumbnail.as_bytes(0).unwrap().len() < source_bytes);
     }

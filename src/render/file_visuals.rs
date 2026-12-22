@@ -184,16 +184,17 @@ pub(super) fn listing_file_visual_el(
     glyph_size: f32,
     palette: config::Resolved,
 ) -> AnyElement {
-    if load_thumbnails && path.is_some() && (is_folder || is_image_name(name)) {
+    if load_thumbnails && (is_folder || is_image_name(name)) {
         if let Some(image) = listing_thumbnail {
             // The element only mounts once the worker has decoded the image, so
             // a oneshot fade starts exactly when the thumbnail becomes ready.
             // GPUI skips the animation (and its frames) under reduce motion.
             let thumb_id = SharedString::from(format!(
                 "thumb-{}",
-                path.as_ref()
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_default()
+                path.as_ref().map_or_else(
+                    || format!("{name}-{modified_time:?}-{size_bytes:?}"),
+                    |path| path.display().to_string()
+                )
             ));
             return img(image)
                 .size(px(box_size))
