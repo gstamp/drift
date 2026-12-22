@@ -18,6 +18,8 @@ pub(crate) struct TransferRetry {
     pub portable_sources: Vec<crate::portable_transfer::PortableSource>,
     pub destination: TransferDestination,
     pub mode: TransferMode,
+    /// Conflict answers from the original within-device run, reused by Retry.
+    pub conflict_resolution: Option<crate::fs::ConflictResolution>,
     pub pending_generation: Option<u64>,
 }
 

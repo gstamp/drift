@@ -61,6 +61,9 @@ pub(crate) struct TransferResult {
     pub changed: Vec<PortableItemRef>,
     /// Moves within or between devices, as undo records them.
     pub moved: Vec<PortableChange>,
+    /// Copies made by this operation: original item, destination folder and
+    /// final name. Redo uses these to create the copy again.
+    pub copied: Vec<(PortableItemRef, PortableItemRef, String)>,
     /// Name of a zip archive created by this operation, if any.
     pub archive_name: Option<String>,
     /// Files written into a created zip archive.
@@ -1868,6 +1871,7 @@ fn transfer_within(
         Ok(session) => session,
         Err(error) => {
             result.report.operation_error = Some(error.message);
+            result.retry_items = items.to_vec();
             return Outcome::Done(result);
         }
     };
@@ -1876,6 +1880,7 @@ fn transfer_within(
         Ok(children) => children,
         Err(error) => {
             result.report.operation_error = Some(error.message);
+            result.retry_items = items.to_vec();
             return Outcome::Done(result);
         }
     };
@@ -1941,6 +1946,7 @@ fn transfer_within(
         if control.is_cancelled() {
             result.report.cancelled = true;
             result.report.cancelled_items = items.len();
+            result.retry_items = items.to_vec();
             return Outcome::Done(result);
         }
         let session = match source_session(backend, &mut source_sessions, &source.item.device_id) {
@@ -1962,6 +1968,7 @@ fn transfer_within(
             Err(ItemError::Cancelled) => {
                 result.report.cancelled = true;
                 result.report.cancelled_items = items.len();
+                result.retry_items = items.to_vec();
                 return Outcome::Done(result);
             }
             Err(ItemError::Failed(error)) => {
@@ -1983,6 +1990,7 @@ fn transfer_within(
         if control.is_cancelled() {
             result.report.cancelled = true;
             result.report.cancelled_items += items.len() - index;
+            result.retry_items.extend(items[index..].iter().cloned());
             break;
         }
         if already_there(source) {
@@ -1995,7 +2003,11 @@ fn transfer_within(
                 .report
                 .failures
                 .push(format!("{}: {}", source.item.name, error.message));
+            result.retry_items.push(source.clone());
             if disconnected {
+                result
+                    .retry_items
+                    .extend(items[index + 1..].iter().cloned());
                 break;
             }
             continue;
@@ -2096,6 +2108,7 @@ fn transfer_within(
                 Err(ItemError::Cancelled) => {
                     result.report.cancelled = true;
                     result.report.cancelled_items += items.len() - index;
+                    result.retry_items.extend(items[index..].iter().cloned());
                     break;
                 }
                 Err(ItemError::Failed(error)) => {
@@ -2104,7 +2117,11 @@ fn transfer_within(
                         .report
                         .failures
                         .push(format!("{}: {}", source.item.name, error.message));
+                    result.retry_items.push(source.clone());
                     if disconnected {
+                        result
+                            .retry_items
+                            .extend(items[index + 1..].iter().cloned());
                         break;
                     }
                 }
@@ -2163,6 +2180,7 @@ fn transfer_within(
             Err(ItemError::Cancelled) => {
                 result.report.cancelled = true;
                 result.report.cancelled_items += items.len() - index;
+                result.retry_items.extend(items[index..].iter().cloned());
                 break;
             }
             Err(ItemError::Failed(error)) => {
@@ -2170,7 +2188,11 @@ fn transfer_within(
                     .report
                     .failures
                     .push(format!("{}: {}", source.item.name, error.message));
+                result.retry_items.push(source.clone());
                 if error.kind == PortableErrorKind::Disconnected {
+                    result
+                        .retry_items
+                        .extend(items[index + 1..].iter().cloned());
                     break;
                 }
                 continue;
@@ -2195,10 +2217,19 @@ fn transfer_within(
                         result
                             .created
                             .push((destination.clone(), target_name.clone()));
+                        result.copied.push((
+                            source.item.clone(),
+                            destination.clone(),
+                            target_name.clone(),
+                        ));
                         taken.insert(target_name.to_lowercase());
                     }
                 }
+                result.retry_items.push(source.clone());
                 if error.kind == PortableErrorKind::Disconnected {
+                    result
+                        .retry_items
+                        .extend(items[index + 1..].iter().cloned());
                     break;
                 }
                 continue;
@@ -2214,8 +2245,17 @@ fn transfer_within(
                 result
                     .created
                     .push((destination.clone(), target_name.clone()));
+                result.copied.push((
+                    source.item.clone(),
+                    destination.clone(),
+                    target_name.clone(),
+                ));
                 taken.insert(target_name.to_lowercase());
+                result.retry_items.push(source.clone());
                 if error.kind == PortableErrorKind::Disconnected {
+                    result
+                        .retry_items
+                        .extend(items[index + 1..].iter().cloned());
                     break;
                 }
                 continue;
@@ -2256,6 +2296,9 @@ fn transfer_within(
             result
                 .created
                 .push((destination.clone(), final_name.clone()));
+            result
+                .copied
+                .push((source.item.clone(), destination.clone(), final_name.clone()));
         }
         taken.insert(final_name.to_lowercase());
         if meter.total == 0 {
@@ -2271,6 +2314,13 @@ fn transfer_within(
 pub(crate) enum PortableChange {
     Created {
         parent: PortableItemRef,
+        name: String,
+    },
+    /// A copy within or between device folders. Undo removes the copy; redo
+    /// copies `source` again into `destination` under `name`.
+    Copied {
+        source: PortableItemRef,
+        destination: PortableItemRef,
         name: String,
     },
     Renamed {
@@ -2292,6 +2342,7 @@ impl PortableChange {
     pub(crate) fn folders(&self) -> Vec<PortableItemRef> {
         match self {
             Self::Created { parent, .. } | Self::Renamed { parent, .. } => vec![parent.clone()],
+            Self::Copied { destination, .. } => vec![destination.clone()],
             Self::Moved { from, to, .. } => vec![from.clone(), to.clone()],
         }
     }
@@ -2302,7 +2353,7 @@ impl PortableChange {
     /// object IDs and need nothing.
     pub(crate) fn server_path_move(&self, applied: bool) -> Option<crate::webdav::ServerPathMove> {
         let (device, old, new) = match self {
-            Self::Created { .. } => return None,
+            Self::Created { .. } | Self::Copied { .. } => return None,
             Self::Renamed { parent, from, to } => (
                 parent,
                 crate::webdav::path::join(&parent.object_id, from),
@@ -2352,11 +2403,84 @@ fn find_named(
 }
 
 /// Undo (or redo) one device change.
+fn redo_copy(
+    backend: &dyn PortableBackend,
+    source: &PortableItemRef,
+    destination: &PortableItemRef,
+    name: &str,
+) -> Result<(), PortableError> {
+    let parent = source.parent().ok_or_else(|| {
+        PortableError::other(format!("{} has no folder to copy from", source.name))
+    })?;
+    let (resolved, is_folder) = {
+        let mut source_session = backend.open(&source.device_id)?;
+        find_named(source_session.as_mut(), &parent, &source.name)?
+    };
+    if source.device_id == destination.device_id {
+        let mut session = backend.open(&destination.device_id)?;
+        if session.caps().copy_objects {
+            match session.copy_object_as(&resolved.object_id, &destination.object_id, name) {
+                Ok(_) => return Ok(()),
+                Err(error) if error.kind == PortableErrorKind::NotSupported => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    let mut item = resolved;
+    item.name = name.to_string();
+    let portable_source = PortableSource {
+        item,
+        is_folder,
+        size: 0,
+        modified: None,
+    };
+    let never = || false;
+    let ignore = |_: u64, _: u64| {};
+    let control = Control {
+        cancelled: &never,
+        progress: &ignore,
+    };
+    match copy_within_device(backend, &[portable_source], destination, None, &control) {
+        Outcome::Ask(_) => Err(PortableError::other(format!(
+            "{name} already exists in {}",
+            destination.name
+        ))),
+        Outcome::Done(result) => {
+            if result.report.completed > 0
+                && result.report.failures.is_empty()
+                && result.report.operation_error.is_none()
+                && !result.report.cancelled
+            {
+                Ok(())
+            } else {
+                let message = result
+                    .report
+                    .failures
+                    .first()
+                    .cloned()
+                    .or(result.report.operation_error.clone())
+                    .unwrap_or_else(|| format!("Could not copy {name} again"));
+                Err(PortableError::other(message))
+            }
+        }
+    }
+}
+
 pub(crate) fn apply_change(
     backend: &dyn PortableBackend,
     change: &PortableChange,
     redo: bool,
 ) -> Result<(), PortableError> {
+    if let PortableChange::Copied {
+        source,
+        destination,
+        name,
+    } = change
+    {
+        if redo {
+            return redo_copy(backend, source, destination, name);
+        }
+    }
     if let PortableChange::Moved {
         from,
         to,
@@ -2372,6 +2496,7 @@ pub(crate) fn apply_change(
         PortableChange::Created { parent, .. } | PortableChange::Renamed { parent, .. } => {
             &parent.device_id
         }
+        PortableChange::Copied { destination, .. } => &destination.device_id,
         PortableChange::Moved { from, .. } => &from.device_id,
     };
     let mut session = backend.open(device)?;
@@ -2383,6 +2508,23 @@ pub(crate) fn apply_change(
             "{name} was deleted from the {} and cannot be created again",
             crate::portable_devices::place_word(device)
         ))),
+        (
+            PortableChange::Copied {
+                destination, name, ..
+            },
+            false,
+        ) => find_named(session, destination, name)
+            .and_then(|(item, folder)| delete_tree(session, &item, folder)),
+        (
+            PortableChange::Copied {
+                source,
+                destination,
+                name,
+            },
+            true,
+        ) => session
+            .copy_object_as(&source.object_id, &destination.object_id, name)
+            .map(|_| ()),
         (PortableChange::Renamed { parent, from, to }, redo) => {
             let (current, wanted) = if redo { (from, to) } else { (to, from) };
             find_named(session, parent, current)

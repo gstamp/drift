@@ -1532,6 +1532,7 @@ mod tests {
             portable_sources: Vec::new(),
             destination: crate::operation_recovery::TransferDestination::SourceParents,
             mode: crate::fs::TransferMode::Copy,
+            conflict_resolution: None,
             pending_generation: None,
         });
         ops.finish_running(&failed, None, t0);
