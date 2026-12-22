@@ -781,8 +781,16 @@ fn replace_device_file(
     let new_id = push_file(session, source, &parent.object_id, &temporary, meter)?;
     if let Err(error) = delete_tree(session, &parent.child(old_id, name), old_is_folder) {
         // Keep the device tidy: the new copy goes, the old item stays.
-        let _ = session.delete(&new_id, false);
-        return Err(error.into());
+        return Err(match session.delete(&new_id, false) {
+            Ok(()) => error.into(),
+            Err(cleanup_error) => ItemError::Failed(PortableError::new(
+                error.kind,
+                format!(
+                    "{}; could not remove temporary copy {temporary}: {}",
+                    error.message, cleanup_error.message
+                ),
+            )),
+        });
     }
     session.rename(&new_id, name).map(|_| ()).map_err(|error| {
         ItemError::Failed(PortableError::new(

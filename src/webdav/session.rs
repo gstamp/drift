@@ -4,6 +4,7 @@
 //! it, object IDs are decoded server paths. Because an ID is a path, rename
 //! and move change it; both return the new ID.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -31,6 +32,15 @@ const READ_CHUNK: usize = 256 * 1024;
 pub struct DavSession {
     client: Arc<DavClient>,
     quota: Option<(Instant, StorageInfo)>,
+    /// Strong ETags from the latest listing in this session, keyed by path.
+    /// A replacement lists the destination folder before deleting the old
+    /// item, so `DELETE` can send `If-Match` and refuse to overwrite a file
+    /// that changed on the server since it was seen.
+    etags: HashMap<String, String>,
+    /// Whether a listing showed the server treating paths case-insensitively
+    /// (IIS answers in the stored case). Case-sensitive servers keep distinct
+    /// items at `/A` and `/a`, so only enable folded matching after seeing it.
+    case_insensitive: bool,
 }
 
 impl DavSession {
@@ -38,7 +48,52 @@ impl DavSession {
         Self {
             client,
             quota: None,
+            etags: HashMap::new(),
+            case_insensitive: false,
         }
+    }
+
+    fn forget_etags(&mut self, path: &str) {
+        let path = path::normalize(path);
+        let ignore_case = self.case_insensitive;
+        self.etags
+            .retain(|cached, _| !is_at_or_under(cached, &path, ignore_case));
+    }
+
+    fn remember_etags(&mut self, items: &[DavItem]) {
+        for item in items {
+            let key = path::normalize(&item.path);
+            match item.etag.as_deref().and_then(strong_etag) {
+                Some(etag) => {
+                    self.etags.insert(key, etag.to_string());
+                }
+                None => {
+                    self.etags.remove(&key);
+                }
+            }
+        }
+    }
+
+    fn etag_for(&self, target: &str) -> Option<String> {
+        if let Some(etag) = self.etags.get(target) {
+            return Some(etag.clone());
+        }
+        if !self.case_insensitive {
+            return None;
+        }
+        // Case-insensitive servers (IIS) answer in the stored case, which
+        // can differ from the object ID a panel or transfer holds. Use a
+        // case-insensitive match only when it identifies one item.
+        let target = target.to_lowercase();
+        let mut matches = self
+            .etags
+            .iter()
+            .filter(|(cached, _)| cached.to_lowercase() == target);
+        let (_, etag) = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        Some(etag.clone())
     }
 
     fn propfind(&self, folder: &str, depth: &'static str) -> Result<Vec<DavItem>, PortableError> {
@@ -86,7 +141,12 @@ impl DavSession {
             DavBody::Empty,
         )?;
         match response.status {
-            200..=299 => Ok(path::normalize(to)),
+            200..=299 => {
+                let target = path::normalize(to);
+                self.forget_etags(from);
+                self.forget_etags(&target);
+                Ok(target)
+            }
             412 => Err(PortableError::other(format!(
                 "{} already exists in {}",
                 path::name_of(to),
@@ -126,7 +186,10 @@ impl DavSession {
                     "The server copied only part of {name}"
                 )))
             }
-            200..=299 => Ok(path::normalize(&target)),
+            200..=299 => {
+                self.forget_etags(&target);
+                Ok(path::normalize(&target))
+            }
             405 | 501 => Err(PortableError::new(
                 PortableErrorKind::NotSupported,
                 "The server does not support copying",
@@ -145,6 +208,42 @@ fn display_name(item: &str) -> String {
         "" => STORAGE_NAME.to_string(),
         name => name.to_string(),
     }
+}
+
+/// Whether `cached` is `path` or lives inside it. Paths are normalized. When
+/// the server has shown itself to be case-insensitive, comparison ignores
+/// case, as IIS can spell paths in any case.
+fn is_at_or_under(cached: &str, path: &str, ignore_case: bool) -> bool {
+    let (cached, path) = if ignore_case {
+        (cached.to_lowercase(), path.to_lowercase())
+    } else {
+        (cached.to_string(), path.to_string())
+    };
+    path == STORAGE_ID
+        || cached == path
+        || cached
+            .strip_prefix(&path)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// `If-Match` uses strong comparison, so a weak ETag can never satisfy it.
+/// Servers that only give weak ETags get an unconditional request instead.
+fn strong_etag(etag: &str) -> Option<&str> {
+    let etag = etag.trim();
+    if etag.is_empty()
+        || etag
+            .get(..2)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("w/"))
+    {
+        return None;
+    }
+    Some(etag)
+}
+
+fn changed_on_server(what: &str) -> PortableError {
+    PortableError::other(format!(
+        "{what} changed on the server since it was listed. Refresh the folder and try again."
+    ))
 }
 
 /// Whether a response's path names `folder`. Some servers answer in the case
@@ -197,6 +296,16 @@ impl PortableSession for DavSession {
         }
         let folder = path::normalize(parent);
         let items = self.propfind(&folder, "1")?;
+        if items
+            .iter()
+            .any(|item| is_same_path(&item.path, &folder) && item.path != folder)
+        {
+            self.case_insensitive = true;
+        }
+        // The listing is authoritative for this folder and its direct
+        // children; clear any older cached ETags below it first.
+        self.forget_etags(&folder);
+        self.remember_etags(&items);
         let mut entries = Vec::with_capacity(items.len().saturating_sub(1));
         for item in &items {
             if is_same_path(&item.path, &folder) {
@@ -265,11 +374,9 @@ impl PortableSession for DavSession {
         name: &str,
         size: u64,
     ) -> Result<Box<dyn PortableWrite + '_>, PortableError> {
-        Ok(Box::new(DavUpload::new(
-            &self.client,
-            path::join(parent, name),
-            size,
-        )))
+        let destination = path::join(parent, name);
+        self.forget_etags(&destination);
+        Ok(Box::new(DavUpload::new(&self.client, destination, size)))
     }
 
     fn create_folder(&mut self, parent: &str, name: &str) -> Result<String, PortableError> {
@@ -281,7 +388,10 @@ impl PortableSession for DavSession {
             DavBody::Empty,
         )?;
         match response.status {
-            200..=299 => Ok(folder),
+            200..=299 => {
+                self.forget_etags(&folder);
+                Ok(folder)
+            }
             // MKCOL on an existing name.
             405 => Err(PortableError::other(format!(
                 "{name} already exists in {}",
@@ -292,22 +402,33 @@ impl PortableSession for DavSession {
     }
 
     fn delete(&mut self, object_id: &str, _recursive: bool) -> Result<(), PortableError> {
-        if path::normalize(object_id) == STORAGE_ID {
+        let target = path::normalize(object_id);
+        if target == STORAGE_ID {
             return Err(PortableError::new(
                 PortableErrorKind::NotSupported,
                 "The server's files folder cannot be deleted",
             ));
         }
+        // When this session listed the item, require the server's ETag to
+        // still match. A replacement deletes the old file here after listing
+        // it, so a concurrent edit turns into a conflict instead of being
+        // overwritten by the subsequent rename of the new copy.
+        let precondition = self.etag_for(&target);
+        let mut headers = Vec::new();
+        if let Some(etag) = &precondition {
+            headers.push(("If-Match", etag.clone()));
+        }
         // WebDAV DELETE of a folder removes everything in it.
-        let response = self.client.send(
-            "DELETE",
-            self.client.url(object_id),
-            Vec::new(),
-            DavBody::Empty,
-        )?;
+        let response =
+            self.client
+                .send("DELETE", self.client.url(&target), headers, DavBody::Empty)?;
         match response.status {
-            200..=299 => Ok(()),
-            status => Err(self.client.status_error(status, path::name_of(object_id))),
+            200..=299 => {
+                self.forget_etags(&target);
+                Ok(())
+            }
+            412 if precondition.is_some() => Err(changed_on_server(path::name_of(&target))),
+            status => Err(self.client.status_error(status, path::name_of(&target))),
         }
     }
 
@@ -600,6 +721,187 @@ mod tests {
         assert!(requests
             .iter()
             .all(|request| request.header("Authorization").is_some()));
+    }
+
+    #[test]
+    fn deleting_a_listed_item_sends_its_etag_and_reports_a_conflict_when_it_changed() {
+        let fake = FakeTransport::new();
+        fake.respond(207, FOLDER).respond(412, "");
+        let mut session = session(&fake);
+        session.list("/Photos", &mut |_| {}).unwrap();
+        let error = session.delete("/Photos/a b.jpg", false).unwrap_err();
+        assert!(
+            error.message.contains("changed on the server"),
+            "{}",
+            error.message
+        );
+        let requests = fake.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].method, "DELETE");
+        assert_eq!(requests[1].header("If-Match"), Some("\"5f2b7c\""));
+    }
+
+    #[test]
+    fn a_successful_delete_clears_the_cached_etag_and_weak_etags_are_ignored() {
+        let fake = FakeTransport::new();
+        fake.respond(207, FOLDER)
+            .respond(204, "")
+            .respond(204, "")
+            .respond(207, r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/Weak/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response><d:response><d:href>/remote.php/dav/files/jane/Weak/a.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>W/"weak"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#)
+            .respond(204, "");
+        let mut session = session(&fake);
+        session.list("/Photos", &mut |_| {}).unwrap();
+        session.delete("/Photos/a b.jpg", false).unwrap();
+        // Without a cached ETag (or with only a weak one), DELETE is plain.
+        session.delete("/Photos/a b.jpg", false).unwrap();
+        session.list("/Weak", &mut |_| {}).unwrap();
+        session.delete("/Weak/a.txt", false).unwrap();
+
+        let requests = fake.requests();
+        assert_eq!(requests[1].header("If-Match"), Some("\"5f2b7c\""));
+        assert_eq!(requests[2].header("If-Match"), None);
+        assert_eq!(requests[4].header("If-Match"), None);
+    }
+
+    #[test]
+    fn a_newer_listing_replaces_an_older_etag_for_the_same_file() {
+        let fake = FakeTransport::new();
+        fake.respond(207, FOLDER).respond(
+            207,
+            r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/Photos/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response><d:response><d:href>/remote.php/dav/files/jane/Photos/a%20b.jpg</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"new-etag"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+        ).respond(204, "");
+        let mut session = session(&fake);
+        session.list("/Photos", &mut |_| {}).unwrap();
+        session.list("/Photos", &mut |_| {}).unwrap();
+        session.delete("/Photos/a b.jpg", false).unwrap();
+        let requests = fake.requests();
+        assert_eq!(requests[2].header("If-Match"), Some("\"new-etag\""));
+    }
+
+    #[test]
+    fn etag_lookup_and_invalidation_tolerate_case_variants() {
+        let fake = FakeTransport::new();
+        fake.respond(
+            207,
+            r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/photos/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response><d:response><d:href>/remote.php/dav/files/jane/photos/A.TXT</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"old"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+        ).respond(
+            207,
+            r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/PHOTOS/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response><d:response><d:href>/remote.php/dav/files/jane/PHOTOS/a.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"new"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+        ).respond(204, "");
+        let mut session = session(&fake);
+        session.list("/Photos", &mut |_| {}).unwrap();
+        session.list("/photos", &mut |_| {}).unwrap();
+        session.delete("/photos/a.txt", false).unwrap();
+        let requests = fake.requests();
+        assert_eq!(requests[2].header("If-Match"), Some("\"new\""));
+    }
+
+    #[test]
+    fn case_sensitive_servers_keep_distinct_cached_etags() {
+        let fake = FakeTransport::new();
+        fake.respond(
+            207,
+            r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/A/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response><d:response><d:href>/remote.php/dav/files/jane/A/x.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"upper"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+        ).respond(
+            207,
+            r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/a/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response><d:response><d:href>/remote.php/dav/files/jane/a/x.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"lower"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+        ).respond(204, "").respond(204, "");
+        let mut session = session(&fake);
+        session.list("/A", &mut |_| {}).unwrap();
+        session.list("/a", &mut |_| {}).unwrap();
+        session.delete("/a/x.txt", false).unwrap();
+        session.delete("/A/x.txt", false).unwrap();
+        let requests = fake.requests();
+        assert_eq!(requests[2].header("If-Match"), Some("\"lower\""));
+        assert_eq!(requests[3].header("If-Match"), Some("\"upper\""));
+    }
+
+    #[test]
+    fn mutations_forget_cached_etags_for_destinations_and_renamed_items() {
+        let fake = FakeTransport::new();
+        fake.respond(207, FOLDER)
+            .respond(201, "")
+            .respond(204, "")
+            .respond(
+                207,
+                r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/Archive/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response><d:response><d:href>/remote.php/dav/files/jane/Archive/copy.jpg</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"stale-copy"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+            )
+            .respond(201, "")
+            .respond(204, "")
+            .respond(
+                207,
+                r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response><d:response><d:href>/remote.php/dav/files/jane/New/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype><d:getetag>"stale-new"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+            )
+            .respond(201, "")
+            .respond(204, "");
+        let mut session = session(&fake);
+        session.list("/Photos", &mut |_| {}).unwrap();
+        let renamed = session.rename("/Photos/a b.jpg", "c.jpg").unwrap();
+        session.delete(&renamed, false).unwrap();
+
+        session.list("/Archive", &mut |_| {}).unwrap();
+        let copied = session
+            .copy_object_as("/Photos/a b.jpg", "/Archive", "copy.jpg")
+            .unwrap();
+        session.delete(&copied, false).unwrap();
+
+        session.list("/", &mut |_| {}).unwrap();
+        let created = session.create_folder("/", "New").unwrap();
+        session.delete(&created, false).unwrap();
+
+        let requests = fake.requests();
+        let deletes: Vec<_> = requests
+            .iter()
+            .filter(|request| request.method == "DELETE")
+            .collect();
+        assert_eq!(deletes.len(), 3);
+        assert!(deletes
+            .iter()
+            .all(|request| request.header("If-Match").is_none()));
+    }
+
+    #[test]
+    fn relisting_a_folder_drops_stale_child_and_nested_subtree_etags() {
+        let fake = FakeTransport::new();
+        fake.respond(207, FOLDER)
+            .respond(
+                207,
+                r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/Photos/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+            )
+            .respond(204, "")
+            .respond(
+                207,
+                r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/files/jane/Photos/Holiday%202024/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response><d:response><d:href>/remote.php/dav/files/jane/Photos/Holiday%202024/x.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"nested"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+            )
+            .respond(207, FOLDER)
+            .respond(204, "");
+        let mut session = session(&fake);
+        session.list("/Photos", &mut |_| {}).unwrap();
+        session.list("/Photos", &mut |_| {}).unwrap();
+        session.delete("/Photos/a b.jpg", false).unwrap();
+        session.list("/Photos/Holiday 2024", &mut |_| {}).unwrap();
+        session.list("/Photos", &mut |_| {}).unwrap();
+        session.delete("/Photos/Holiday 2024/x.txt", false).unwrap();
+        let requests = fake.requests();
+        assert_eq!(requests[2].header("If-Match"), None);
+        assert_eq!(requests[5].header("If-Match"), None);
+    }
+
+    #[test]
+    fn deleting_a_listed_collection_sends_its_etag_and_reports_a_conflict() {
+        let fake = FakeTransport::new();
+        fake.respond(207, FOLDER).respond(412, "");
+        let mut session = session(&fake);
+        session.list("/Photos", &mut |_| {}).unwrap();
+        let error = session.delete("/Photos/Holiday 2024", true).unwrap_err();
+        assert!(
+            error.message.contains("changed on the server"),
+            "{}",
+            error.message
+        );
+        let requests = fake.requests();
+        assert_eq!(requests[1].method, "DELETE");
+        assert_eq!(requests[1].header("If-Match"), Some("\"6760a8bd1f2a5\""));
     }
 
     #[test]
