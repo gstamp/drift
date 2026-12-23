@@ -165,6 +165,20 @@ pub(super) fn windows_argument_list(paths: &[PathBuf]) -> Vec<u16> {
     result
 }
 
+/// Locate Windows Terminal through its app execution alias.
+///
+/// Resolving `wt.exe` through `PATH` can launch an unrelated program with
+/// the same name (for example worktrunk's `wt.exe`), which accepts the spawn
+/// and exits without opening a terminal.
+#[cfg(windows)]
+fn windows_terminal_program(local_app_data: Option<&Path>) -> Option<PathBuf> {
+    let alias = local_app_data?
+        .join("Microsoft")
+        .join("WindowsApps")
+        .join("wt.exe");
+    alias.exists().then_some(alias)
+}
+
 /// Open a folder in the selected shell profile.
 pub fn open_terminal(path: &Path, profile: &str, custom_program: &str) -> Result<(), FsError> {
     // A terminal cannot start inside an archive; use the folder that holds it.
@@ -208,8 +222,11 @@ pub fn open_terminal(path: &Path, profile: &str, custom_program: &str) -> Result
                     .map_err(|e| FsError::failed(e.to_string()))
             }
             _ => {
-                if Command::new("wt.exe").arg("-d").arg(path).spawn().is_ok() {
-                    return Ok(());
+                let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+                if let Some(program) = windows_terminal_program(local_app_data.as_deref()) {
+                    if Command::new(program).arg("-d").arg(path).spawn().is_ok() {
+                        return Ok(());
+                    }
                 }
                 Command::new("cmd.exe")
                     .args(["/K", "cd", "/d"])
@@ -606,6 +623,29 @@ pub(super) mod path_copy_tests {
             "\"D:\\Work Area\""
         );
         assert_eq!(smart_path_text(&[], None), "");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_terminal_uses_the_app_alias_not_a_path_shadow() {
+        let root = crate::test_support::TestPath::new(
+            std::env::temp_dir().join(format!("drift-terminal-{}", std::process::id())),
+        );
+        let local_app_data = root.join("local-app-data");
+        assert_eq!(
+            super::windows_terminal_program(Some(&local_app_data)),
+            None,
+            "a missing alias must fall back instead of searching PATH for wt.exe"
+        );
+
+        let alias = local_app_data.join("Microsoft/WindowsApps/wt.exe");
+        std::fs::create_dir_all(alias.parent().unwrap()).unwrap();
+        std::fs::write(&alias, "").unwrap();
+        assert_eq!(
+            super::windows_terminal_program(Some(&local_app_data)),
+            Some(alias)
+        );
+        assert_eq!(super::windows_terminal_program(None), None);
     }
 
     /// Before the fix, `show_properties` used the "properties" verb, which most file types
