@@ -53,10 +53,9 @@ pub(crate) fn is_photo(entry: &FileEntry) -> bool {
 /// equal photos keep their listing order.
 pub(crate) fn compare_photo_rows(a: &FileEntry, b: &FileEntry) -> Ordering {
     match (is_photo(a), is_photo(b)) {
-        (true, true) => b
-            .modified_time
-            .cmp(&a.modified_time)
-            .then_with(|| a.view.name.to_lowercase().cmp(&b.view.name.to_lowercase())),
+        (true, true) => b.modified_time.cmp(&a.modified_time).then_with(|| {
+            crate::listing_sort::natural_name_cmp(a.view.name.as_ref(), b.view.name.as_ref())
+        }),
         (true, false) => Ordering::Less,
         (false, true) => Ordering::Greater,
         (false, false) => Ordering::Equal,
@@ -120,6 +119,8 @@ pub(crate) enum PhotoItem {
 pub(crate) struct PhotoLayout {
     pub items: Vec<PhotoItem>,
     pub heights: Vec<f32>,
+    /// Gap between other-file rows, kept for reveal geometry.
+    other_gap: f32,
 }
 
 impl PhotoLayout {
@@ -135,7 +136,7 @@ impl PhotoLayout {
                 }
                 PhotoItem::OtherRow(positions) => {
                     if positions.contains(&pos) {
-                        return Some((top, height - PHOTO_GAP));
+                        return Some((top, (height - self.other_gap).max(1.0)));
                     }
                     top += height;
                 }
@@ -249,7 +250,11 @@ pub(crate) fn layout_photos(
         }
     }
 
-    PhotoLayout { items, heights }
+    PhotoLayout {
+        items,
+        heights,
+        other_gap,
+    }
 }
 
 /// Pack photos into full-width rows at `target` height. Every row except the
@@ -273,7 +278,9 @@ fn justify(photos: &[&PhotoInput], width: f32, target: f32, gap: f32) -> Vec<Vec
         if is_last && height > target * 1.32 {
             height = target;
         }
-        height = height.clamp(target * 0.45, target * 2.2);
+        // Only cap tall rows; raising a short full row would make it wider
+        // than the panel at high zoom or with extreme aspect ratios.
+        height = height.min(target * 2.2);
         let placements = row
             .iter()
             .map(|(pos, aspect)| PhotoPlacement {
@@ -500,6 +507,28 @@ mod tests {
             .filter(|i| matches!(i, PhotoItem::OtherRow(_)))
             .count();
         assert_eq!(other_rows, 2); // floor((300+8)/(120+8)) = 2 columns -> 2 rows
+        assert_eq!(layout.top_of_pos(0).map(|(_, height)| height), Some(140.0));
+    }
+
+    #[test]
+    fn narrow_zoomed_panel_never_overflows_with_wide_photos() {
+        let inputs = vec![
+            input(0, true, Some(30), 5.0),
+            input(1, true, Some(20), 5.0),
+            input(2, true, Some(10), 5.0),
+        ];
+        let layout = layout_photos(&inputs, 200.0, 3.0, 120.0, 140.0, 8.0);
+        for item in &layout.items {
+            if let PhotoItem::Photos(placements) = item {
+                let row_width: f32 = placements.iter().map(|p| p.width).sum::<f32>()
+                    + PHOTO_GAP * 3.0 * placements.len().saturating_sub(1) as f32;
+                assert!(
+                    row_width <= 200.5,
+                    "row overflowed narrow panel: {row_width}"
+                );
+                assert!(placements.iter().all(|p| p.height > 0.0));
+            }
+        }
     }
 
     #[test]

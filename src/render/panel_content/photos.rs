@@ -80,9 +80,12 @@ impl Drift {
             .iter()
             .enumerate()
             .map(|(pos, (_, entry))| {
+                // Reveal geometry needs the whole timeline; pending photos
+                // use a square placeholder here so scrolling still lands near
+                // the target while the render layout withholds their day.
                 let (aspect, aspect_known) = match self.photo_aspect_peek(current_dir, entry) {
                     PhotoAspect::Known(aspect) => (aspect, true),
-                    PhotoAspect::Pending => (1.0, false),
+                    PhotoAspect::Pending => (1.0, true),
                 };
                 PhotoInput {
                     pos,
@@ -452,6 +455,11 @@ impl Drift {
                                                 },
                                             ),
                                         )
+                                        .on_mouse_move(cx.listener(
+                                            move |this, event: &MouseMoveEvent, _, cx| {
+                                                this.update_selection_sweep(id, idx, event, cx);
+                                            },
+                                        ))
                                         .on_click(cx.listener(
                                             move |this, event: &ClickEvent, window, cx| {
                                                 if this.settings.act_on_press
@@ -501,6 +509,7 @@ impl Drift {
                                         })
                                         .child(visual)
                                         .child(caption)
+                                        .child(this.selection_bounds_tracker(id, idx))
                                         .test_support()
                                         .into_any_element(),
                                 );
@@ -709,6 +718,11 @@ impl Drift {
                                             },
                                         ),
                                     )
+                                    .on_mouse_move(cx.listener(
+                                        move |this, event: &MouseMoveEvent, _, cx| {
+                                            this.update_selection_sweep(id, idx, event, cx);
+                                        },
+                                    ))
                                     .on_click(cx.listener(
                                         move |this, event: &ClickEvent, window, cx| {
                                             if this.settings.act_on_press
@@ -880,7 +894,11 @@ impl Drift {
                                             })
                                             .when(!size_pending, |label| label.child(size)),
                                     );
-                                cards.push(card.test_support().into_any_element());
+                                cards.push(
+                                    card.child(this.selection_bounds_tracker(id, idx))
+                                        .test_support()
+                                        .into_any_element(),
+                                );
                             }
                             rendered.push(
                                 div()
@@ -914,6 +932,7 @@ impl Drift {
             })
         });
 
+        let selection_overlay = self.selection_rectangle_overlay(id);
         div()
             .id(photos_scroll_id.clone())
             .relative()
@@ -925,6 +944,12 @@ impl Drift {
             .id(photos_scroll_id)
             .with_scroll_handle(self.tab_scroll(id, "photos"))
             .py(px(6.0 * content_scale))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                    this.begin_rectangle_selection(id, event);
+                }),
+            )
             .map(|element| self.right_drop_background(element, id, cx))
             .on_drop({
                 let view = view_entity.clone();
@@ -957,6 +982,7 @@ impl Drift {
             .when(self.settings.scroll_beyond_last_item, |element| {
                 element.child(div().w_full().h(px(160.0)))
             })
+            .when_some(selection_overlay, |element, overlay| element.child(overlay))
             .into_any_element()
     }
 }

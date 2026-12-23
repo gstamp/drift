@@ -300,8 +300,11 @@ impl Drift {
                 .map(|entry| (parent.join(entry.view.name.as_ref()), entry))
                 .collect();
         }
-        self.panel_visible(panel)
-            .into_iter()
+        let mut rows = self.panel_visible(panel);
+        if view.view_options.view == ViewMode::Photos {
+            crate::photo_layout::sort_photo_rows(&mut rows);
+        }
+        rows.into_iter()
             .filter_map(|(_, entry)| {
                 row_target_path(view.current_path.as_deref(), &entry).map(|path| (path, entry))
             })

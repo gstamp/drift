@@ -38,4 +38,8 @@ impl PhotoLayouts {
     ) {
         self.slots.insert(panel, Slot { signature, layout });
     }
+
+    pub(crate) fn remove(&mut self, panel: crate::model::PanelId) {
+        self.slots.remove(&panel);
+    }
 }

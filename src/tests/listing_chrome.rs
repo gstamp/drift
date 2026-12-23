@@ -968,6 +968,35 @@ fn details_virtual_groups_collapse_and_keep_row_identity(cx: &mut TestAppContext
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[gpui_kit::test]
+fn photos_view_keeps_rows_selectable_when_groups_are_collapsed(cx: &mut TestAppContext) {
+    let _config = isolated_config("photos-collapsed-groups");
+    let dir = fixture_dir("photos-collapsed-groups");
+    std::fs::write(dir.join("a.txt"), "alpha").unwrap();
+    std::fs::write(dir.join("b.txt"), "beta").unwrap();
+    let rows = fs::RealBackend::new().read_dir(&dir, crate::fs::ListingOptions::default());
+    let (window, view) = tab_test_window(cx, Box::new(fs::MockBackend::seeded(&dir, rows)));
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.panel_navigate_path(PanelId::from(0), &dir, cx);
+            let panel = this.panels.get_mut(&PanelId::from(0)).unwrap();
+            panel.view_options.view = ViewMode::Photos;
+            panel.view_options.group_by = crate::GroupBy::Type;
+            panel.collapsed_groups.insert("TXT".into());
+            panel.listing.show_folders = false;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click("p0-card-0", cx);
+        assert_eq!(
+            view.read(cx).panel_selected_indices(PanelId::from(0)),
+            vec![0]
+        );
+    })
+    .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn idle_filter_folds_only_in_narrow_panels() {
     // Narrow, idle and empty: folded to the `›`.

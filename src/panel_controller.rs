@@ -5,7 +5,8 @@ use crate::model::Location;
 /// Whether a grouped row can take selection: its group is not collapsed.
 fn row_selectable(panel: Option<&PanelView>, entry: &FileEntry) -> bool {
     panel.is_none_or(|panel| {
-        panel.view_options.group_by == GroupBy::None
+        panel.view_options.view == ViewMode::Photos
+            || panel.view_options.group_by == GroupBy::None
             || group_label(entry, panel.view_options.group_by)
                 .is_none_or(|label| !panel.collapsed_groups.contains(&label))
     })

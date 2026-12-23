@@ -56,7 +56,7 @@ impl Entry {
 }
 
 pub(crate) struct PhotoDimensions {
-    worker: Worker<PhotoDimensionsKey, PhotoDimensionsKey, Option<(u32, u32)>>,
+    worker: Option<Worker<PhotoDimensionsKey, PhotoDimensionsKey, Option<(u32, u32)>>>,
     entries: HashMap<PathBuf, Entry>,
     order: VecDeque<PathBuf>,
 }
@@ -64,11 +64,7 @@ pub(crate) struct PhotoDimensions {
 impl PhotoDimensions {
     pub(crate) fn new() -> Self {
         Self {
-            worker: Worker::pooled(
-                "drift-photo-dimensions",
-                WORKER_THREADS,
-                |key: PhotoDimensionsKey| read_dimensions(&key.path),
-            ),
+            worker: None,
             entries: HashMap::new(),
             order: VecDeque::new(),
         }
@@ -134,22 +130,39 @@ impl PhotoDimensions {
     /// aspect changed.
     pub(crate) fn poll(&mut self) -> bool {
         let mut changed = false;
-        for (key, result) in self.worker.drain() {
-            let Some(entry) = self.entries.get_mut(&key.path) else {
-                continue;
-            };
-            if !entry.matches(key.modified, key.size_bytes) || entry.state != State::Pending {
-                continue;
-            }
-            entry.state = match result {
-                Some((width, height)) if width > 0 && height > 0 => {
-                    State::Known(width as f32 / height as f32)
+        if let Some(worker) = self.worker.as_mut() {
+            for (key, result) in worker.drain() {
+                let Some(entry) = self.entries.get_mut(&key.path) else {
+                    continue;
+                };
+                if !entry.matches(key.modified, key.size_bytes) || entry.state != State::Pending {
+                    continue;
                 }
-                _ => State::Unknown,
-            };
-            changed = true;
+                entry.state = match result {
+                    Some((width, height)) if width > 0 && height > 0 => {
+                        State::Known(width as f32 / height as f32)
+                    }
+                    _ => State::Unknown,
+                };
+                changed = true;
+            }
+        }
+        if changed {
+            self.evict();
         }
         changed
+    }
+
+    fn worker(
+        &mut self,
+    ) -> &mut Worker<PhotoDimensionsKey, PhotoDimensionsKey, Option<(u32, u32)>> {
+        self.worker.get_or_insert_with(|| {
+            Worker::pooled(
+                "drift-photo-dimensions",
+                WORKER_THREADS,
+                |key: PhotoDimensionsKey| read_dimensions(&key.path),
+            )
+        })
     }
 
     fn queue(
@@ -163,27 +176,39 @@ impl PhotoDimensions {
             modified,
             size_bytes,
         };
-        if self.worker.is_pending(&key) {
+        let worker = self.worker();
+        if worker.is_pending(&key) {
             return true;
         }
         // The queue is unbounded for this pooled worker; a failed push leaves
         // the entry unqueued and the next render asks again.
-        self.worker.request(key.clone(), key)
+        worker.request(key.clone(), key)
     }
 
     fn insert(&mut self, path: &Path, entry: Entry) {
+        if !self.entries.contains_key(path) {
+            self.order.push_back(path.to_path_buf());
+        }
         self.entries.insert(path.to_path_buf(), entry);
-        self.order.push_back(path.to_path_buf());
-        while self.entries.len() > MAX_ENTRIES {
+        self.evict();
+    }
+
+    /// Drop the oldest settled entries until the cache is back under its cap.
+    /// Pending entries rotate to the back instead of being dropped, so their
+    /// in-flight results still land; once they settle `poll` evicts them.
+    fn evict(&mut self) {
+        let mut attempts = self.order.len();
+        while self.entries.len() > MAX_ENTRIES && attempts > 0 {
+            attempts -= 1;
             let Some(oldest) = self.order.pop_front() else {
                 break;
             };
-            if self
-                .entries
-                .get(&oldest)
-                .is_some_and(|entry| entry.state != State::Pending)
-            {
-                self.entries.remove(&oldest);
+            match self.entries.get(&oldest) {
+                Some(entry) if entry.state != State::Pending => {
+                    self.entries.remove(&oldest);
+                }
+                Some(_) => self.order.push_back(oldest),
+                None => {}
             }
         }
     }
@@ -526,6 +551,57 @@ fn read_u32(bytes: &[u8], offset: usize, little: bool) -> Option<u32> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn cache_eviction_bounds_settled_entries_and_rotates_pending() {
+        let entry = |state| Entry {
+            modified: None,
+            size_bytes: None,
+            state,
+            queued: false,
+        };
+        let mut dims = PhotoDimensions {
+            worker: None,
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        };
+        for index in 0..MAX_ENTRIES + 10 {
+            dims.insert(
+                Path::new(&format!("settled-{index}.jpg")),
+                entry(State::Known(1.0)),
+            );
+        }
+        assert!(dims.entries.len() <= MAX_ENTRIES);
+        assert_eq!(dims.order.len(), dims.entries.len());
+
+        let order_len = dims.order.len();
+        dims.insert(Path::new("settled-10.jpg"), entry(State::Unknown));
+        assert_eq!(
+            dims.order.len(),
+            order_len,
+            "replacement must not duplicate order"
+        );
+
+        let mut pending = PhotoDimensions {
+            worker: None,
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        };
+        for index in 0..MAX_ENTRIES + 1 {
+            pending.insert(
+                Path::new(&format!("pending-{index}.jpg")),
+                entry(State::Pending),
+            );
+        }
+        // Pending entries cannot be dropped while a read is in flight.
+        assert_eq!(pending.entries.len(), MAX_ENTRIES + 1);
+        assert!(pending.order.len() >= pending.entries.len());
+        if let Some(first) = pending.entries.get_mut(Path::new("pending-0.jpg")) {
+            first.state = State::Known(1.0);
+        }
+        pending.evict();
+        assert!(pending.entries.len() <= MAX_ENTRIES);
+    }
 
     #[test]
     fn reads_png_dimensions() {
