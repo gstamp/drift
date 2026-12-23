@@ -39,7 +39,7 @@ pub(super) fn context_menu_appearance(
             action if action.starts_with("sort.") || action.starts_with("group.") => {
                 (IconName::ArrowUpDown, normal)
             }
-            "view.grid" | "view.columns" => (IconName::LayoutGrid, normal),
+            "view.grid" | "view.photos" | "view.columns" => (IconName::LayoutGrid, normal),
             "view.list" | "view.details" | "view.tree" => (IconName::List, normal),
             _ => (IconName::File, normal),
         },

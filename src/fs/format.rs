@@ -50,6 +50,12 @@ pub fn format_modified(t: std::time::SystemTime) -> (String, u64) {
     (text, secs)
 }
 
+/// Local calendar date (year, month 1-12, day 1-31) for timeline grouping.
+pub(crate) fn local_date(t: std::time::SystemTime) -> (i64, u32, u32) {
+    let (year, month, day, _, _, _) = local_datetime(t);
+    (year, month, day)
+}
+
 pub fn format_filename_date(t: std::time::SystemTime) -> String {
     let (year, month, day, _, _, _) = local_datetime(t);
     format!("{year:04}-{month:02}-{day:02}")

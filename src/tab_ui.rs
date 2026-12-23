@@ -694,6 +694,7 @@ impl Drift {
     fn remove_tab_panel_runtime(&mut self, id: PanelId) {
         self.panels.remove(&id);
         self.layout_cache.remove(id);
+        self.photo_layouts.remove(id);
         self.session.pending_tab_restores.remove(&id);
         self.session.pending_listing_refresh_states.remove(&id);
         self.details_horizontal_scroll.borrow_mut().remove(&id);

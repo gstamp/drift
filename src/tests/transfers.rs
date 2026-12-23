@@ -16,6 +16,7 @@ fn duplicate_command_uses_selection_in_every_view_without_changing_clipboard(
         ViewMode::Grid,
         ViewMode::List,
         ViewMode::Tree,
+        ViewMode::Photos,
         ViewMode::Columns,
     ]
     .into_iter()

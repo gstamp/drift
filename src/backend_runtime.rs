@@ -354,6 +354,7 @@ impl Drift {
             self.shell_assets.shortcut_icons.insert(result.path, image);
             changed = true;
         }
+        changed |= self.photo_dimensions.poll();
         changed
     }
 

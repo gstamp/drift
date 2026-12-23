@@ -1,4 +1,5 @@
 mod columns;
+mod photos;
 mod tree;
 
 use super::content_zoom::ZoomStepperModel;
@@ -27,6 +28,7 @@ pub(crate) enum ViewPreviewKind {
     Tree,
     Details,
     Columns,
+    Photos,
 }
 
 /// Content zoom bounds, in percent. Panels store the offset from 100%.
@@ -38,7 +40,7 @@ pub(crate) const CONTENT_ZOOM_STEP: i32 = 10;
 pub(crate) const CONTENT_ZOOM_PRESETS: [i32; 7] = [50, 75, 100, 125, 150, 200, 300];
 
 /// Key, label, applied view and preview for each footer view option, in menu order.
-pub(crate) const VIEW_SELECTOR_CHOICES: [(&str, &str, ViewMode, ViewPreviewKind); 8] = [
+pub(crate) const VIEW_SELECTOR_CHOICES: [(&str, &str, ViewMode, ViewPreviewKind); 9] = [
     (
         "extra-large",
         "XL Icons",
@@ -48,6 +50,12 @@ pub(crate) const VIEW_SELECTOR_CHOICES: [(&str, &str, ViewMode, ViewPreviewKind)
     ("large", "L Icons", ViewMode::Grid, ViewPreviewKind::Large),
     ("medium", "M Icons", ViewMode::Grid, ViewPreviewKind::Medium),
     ("small", "S Icons", ViewMode::Grid, ViewPreviewKind::Small),
+    (
+        "photos",
+        "Photos",
+        ViewMode::Photos,
+        ViewPreviewKind::Photos,
+    ),
     ("list", "List", ViewMode::List, ViewPreviewKind::List),
     ("tree", "Tree", ViewMode::Tree, ViewPreviewKind::Tree),
     (
@@ -245,6 +253,14 @@ fn view_selector_preview_el(
             .child(div().w(px(7.0)).h(px(16.0)).rounded(px(1.5)).bg(ink))
             .child(div().w(px(7.0)).h(px(11.0)).rounded(px(1.5)).bg(faint))
             .child(div().w(px(7.0)).h(px(16.0)).rounded(px(1.5)).bg(ink))
+            .into_any_element(),
+        ViewPreviewKind::Photos => div()
+            .flex()
+            .items_end()
+            .gap_1()
+            .child(div().w(px(9.0)).h(px(14.0)).rounded(px(1.5)).bg(ink))
+            .child(div().w(px(6.0)).h(px(9.0)).rounded(px(1.5)).bg(faint))
+            .child(div().w(px(8.0)).h(px(12.0)).rounded(px(1.5)).bg(ink))
             .into_any_element(),
     };
     div()
@@ -918,6 +934,8 @@ impl Drift {
             .map_or(ViewMode::Details, |panel| panel.view_options.view);
         let content = if view_mode == ViewMode::Columns {
             self.columns_content_el(id, cx)
+        } else if view_mode == ViewMode::Photos {
+            self.photos_content_el(id, cx)
         } else if view_mode == ViewMode::Tree {
             self.tree_content_el(id, cx)
         } else if view_mode == ViewMode::List {
@@ -3447,11 +3465,12 @@ impl Drift {
     }
 
     pub(super) fn leaf_header(&self, id: PanelId, cx: &mut Context<Self>) -> AnyElement {
-        if self
-            .panels
-            .get(&id)
-            .is_some_and(|panel| panel.view_options.view == ViewMode::Columns)
-        {
+        if self.panels.get(&id).is_some_and(|panel| {
+            matches!(
+                panel.view_options.view,
+                ViewMode::Columns | ViewMode::Photos
+            )
+        }) {
             return div().h(px(0.0)).flex_shrink_0().into_any_element();
         }
         let rows = self.panel_shown_rows(id);
@@ -4251,6 +4270,7 @@ impl Drift {
         let view_label = match panel.view_options.view {
             ViewMode::Details => "Details",
             ViewMode::Grid => "Icons",
+            ViewMode::Photos => "Photos",
             ViewMode::List => "List",
             ViewMode::Tree => "Tree",
             ViewMode::Columns => "Columns",

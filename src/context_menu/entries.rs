@@ -384,6 +384,7 @@ impl Drift {
             ("view.tree", "Tree", ViewMode::Tree),
             ("view.list", "List", ViewMode::List),
             ("view.grid", "Icons", ViewMode::Grid),
+            ("view.photos", "Photos", ViewMode::Photos),
             ("view.columns", "Columns", ViewMode::Columns),
         ]
         .into_iter()

@@ -282,6 +282,12 @@ impl ListingThumbnailCache {
         Some(image)
     }
 
+    /// Read a cached thumbnail without touching LRU order, for layout passes
+    /// that only need the image's dimensions.
+    pub fn peek(&self, key: &ListingThumbnailKey) -> Option<Option<Arc<RenderImage>>> {
+        self.entries.get(key).cloned()
+    }
+
     pub fn insert(
         &mut self,
         key: ListingThumbnailKey,

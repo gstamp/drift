@@ -266,6 +266,7 @@ impl Drift {
                     ViewMode::Details => "details",
                     ViewMode::List => "list",
                     ViewMode::Grid => "grid",
+                    ViewMode::Photos => "photos",
                     ViewMode::Columns => "columns",
                     ViewMode::Tree => "tree",
                 }
@@ -462,6 +463,7 @@ impl Drift {
             panel.view_options.view = match snapshot.view.as_deref() {
                 Some("list") => ViewMode::List,
                 Some("grid") => ViewMode::Grid,
+                Some("photos") => ViewMode::Photos,
                 Some("columns") => ViewMode::Columns,
                 Some("tree") => ViewMode::Tree,
                 _ => ViewMode::Details,

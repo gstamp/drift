@@ -527,6 +527,7 @@ impl Drift {
                     ViewMode::Details => "details",
                     ViewMode::List => "list",
                     ViewMode::Grid => "grid",
+                    ViewMode::Photos => "photos",
                     ViewMode::Columns => "columns",
                     ViewMode::Tree => "tree",
                 }
@@ -791,6 +792,7 @@ impl Drift {
             ViewMode::Details => "details",
             ViewMode::List => "list",
             ViewMode::Grid => "grid",
+            ViewMode::Photos => "photos",
             ViewMode::Columns => "columns",
             ViewMode::Tree => "tree",
         });
@@ -843,6 +845,7 @@ impl Drift {
             panel.view_options.view = match view {
                 "list" => ViewMode::List,
                 "grid" => ViewMode::Grid,
+                "photos" => ViewMode::Photos,
                 "columns" => ViewMode::Columns,
                 "tree" => ViewMode::Tree,
                 _ => ViewMode::Details,
