@@ -89,7 +89,9 @@ impl Drift {
     pub(super) fn panel_grouped_refs(&self, id: PanelId) -> Vec<(usize, &FileEntry)> {
         let mut rows = self.panel_visible_refs(id);
         if let Some(panel) = self.panels.get(&id) {
-            if panel.view_options.group_by != GroupBy::None {
+            if panel.view_options.view == ViewMode::Photos {
+                crate::photo_layout::sort_photo_refs(&mut rows);
+            } else if panel.view_options.group_by != GroupBy::None {
                 rows.sort_by_key(|(_, entry)| {
                     group_label(entry, panel.view_options.group_by).unwrap_or_default()
                 });
@@ -519,6 +521,16 @@ impl Drift {
                     top += height;
                 }
                 found.map(|top| ("grid", 0.0, top, 0.0, card_height))
+            }
+            ViewMode::Photos => {
+                let Some(target) = target else { return };
+                let Some(position) = rows.iter().position(|(index, _)| *index == target) else {
+                    return;
+                };
+                let layout = self.photos_layout_for_rows(id, rows);
+                layout
+                    .top_of_pos(position)
+                    .map(|(top, height)| ("photos", 0.0, top, 0.0, height))
             }
             ViewMode::Details => {
                 let Some(target) = target else { return };

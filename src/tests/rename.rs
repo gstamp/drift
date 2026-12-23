@@ -37,6 +37,7 @@ fn f2_edits_selected_filenames_inline_in_every_view_and_escape_preserves_files(
         ViewMode::Grid,
         ViewMode::List,
         ViewMode::Tree,
+        ViewMode::Photos,
         ViewMode::Columns,
     ] {
         cx.update_window(handle, |_, window, cx| {
@@ -319,6 +320,7 @@ fn inline_rename_menu_values_and_palette_preserve_drafts_and_carets(cx: &mut Tes
         ViewMode::Grid,
         ViewMode::List,
         ViewMode::Tree,
+        ViewMode::Photos,
         ViewMode::Columns,
     ] {
         cx.update_window(handle, |_, window, cx| {
@@ -488,6 +490,7 @@ fn inline_rename_tab_commits_and_advances_without_sort_or_collision_surprises(
         ViewMode::Grid,
         ViewMode::List,
         ViewMode::Tree,
+        ViewMode::Photos,
         ViewMode::Columns,
     ]
     .into_iter()

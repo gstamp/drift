@@ -31,6 +31,7 @@ use directory::open_dir_reader;
 pub use directory::{RealBackend, SizeUpdate};
 pub use error::FsError;
 pub(crate) use file_name::validate_file_name;
+pub(crate) use format::local_date;
 pub use format::{format_count, format_filename_date, format_modified, format_size};
 pub use recycle_bin::{
     empty_recycle_bin, is_recycle_bin_path, read_recycle_bin, recycle_bin_item_count,

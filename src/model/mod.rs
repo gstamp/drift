@@ -32,6 +32,9 @@ pub(crate) enum ViewMode {
     Details,
     List,
     Grid,
+    /// Photo timeline: images keep their own aspect ratio grouped by date;
+    /// everything else stays visible in a tile grid after the timeline.
+    Photos,
     Columns,
     Tree,
 }

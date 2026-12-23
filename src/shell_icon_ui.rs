@@ -100,6 +100,32 @@ impl Drift {
         None
     }
 
+    fn thumbnail_aspect(image: Option<Arc<RenderImage>>) -> Option<f32> {
+        let image = image?;
+        let size = image.size(0);
+        let width = size.width.0 as f32;
+        let height = size.height.0 as f32;
+        (width > 0.0 && height > 0.0).then_some(width / height)
+    }
+
+    /// Aspect ratio of an already-decoded portable listing thumbnail. Local
+    /// files use the header-dimension cache instead; portable items have no
+    /// readable path, so they fall back to their decoded thumbnail.
+    pub(super) fn listing_portable_thumbnail_aspect(
+        &self,
+        item: &crate::portable_devices::PortableItemRef,
+        modified_time: Option<SystemTime>,
+        size_bytes: Option<u64>,
+    ) -> Option<f32> {
+        let key = thumbnail_cache::ListingThumbnailKey::new_portable(
+            item.clone(),
+            modified_time,
+            size_bytes,
+            false,
+        );
+        Self::thumbnail_aspect(self.thumbnails.cache.peek(&key)?)
+    }
+
     pub(super) fn is_shortcut_name(name: &str) -> bool {
         name.to_ascii_lowercase().ends_with(".lnk")
     }

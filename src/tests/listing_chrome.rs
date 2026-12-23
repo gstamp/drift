@@ -160,14 +160,14 @@ fn folder_usage_group_uses_aggregate_usage_instead_of_entry_size() {
 
 #[test]
 fn view_selector_choices_have_distinct_graphical_cues() {
-    assert_eq!(VIEW_SELECTOR_CHOICES.len(), 8);
+    assert_eq!(VIEW_SELECTOR_CHOICES.len(), 9);
     let mut previews = Vec::new();
     for (key, label, _, preview) in VIEW_SELECTOR_CHOICES {
         assert!(!label.is_empty(), "{key} has no label");
         assert!(!previews.contains(&preview), "{key} reuses another preview");
         previews.push(preview);
     }
-    assert_eq!(previews.len(), 8);
+    assert_eq!(previews.len(), 9);
     let grid_keys: Vec<_> = VIEW_SELECTOR_CHOICES
         .iter()
         .filter(|(_, _, mode, _)| *mode == ViewMode::Grid)

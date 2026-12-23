@@ -12,6 +12,8 @@ pub(crate) mod keys;
 pub(crate) mod layout_cache;
 pub(crate) mod locations;
 pub(crate) mod operations_hub;
+pub(crate) mod photo_dimensions;
+pub(crate) mod photo_layouts;
 pub(crate) mod pickers;
 pub(crate) mod previews;
 pub(crate) mod rename;

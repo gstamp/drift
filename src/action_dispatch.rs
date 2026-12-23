@@ -601,6 +601,7 @@ impl Drift {
             "view.details" => self.panel_set_view(active, ViewMode::Details, cx),
             "view.list" => self.panel_set_view(active, ViewMode::List, cx),
             "view.grid" => self.panel_set_view(active, ViewMode::Grid, cx),
+            "view.photos" => self.panel_set_view(active, ViewMode::Photos, cx),
             "view.columns" => self.panel_set_view(active, ViewMode::Columns, cx),
             "view.tree" => self.panel_set_view(active, ViewMode::Tree, cx),
             "group.none" => self.panel_set_group(active, GroupBy::None, cx),

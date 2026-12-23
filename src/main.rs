@@ -62,6 +62,7 @@ mod panel_controller;
 mod panel_preferences;
 mod panels;
 mod path_remapping;
+mod photo_layout;
 mod platform;
 mod portable_archive;
 mod portable_devices;
@@ -1239,6 +1240,8 @@ struct Drift {
     datasets: std::collections::HashMap<String, Vec<FileEntry>>,
     previews: state::previews::Previews,
     thumbnails: state::thumbnails::Thumbnails,
+    photo_dimensions: state::photo_dimensions::PhotoDimensions,
+    photo_layouts: state::photo_layouts::PhotoLayouts,
     git: state::git::Git,
     shell_assets: state::shell_assets::ShellAssets,
     size_update_task: Option<Task<()>>,
@@ -1884,6 +1887,8 @@ impl Drift {
                 settings.asset_cache_limit_bytes(),
                 devices.clone(),
             ),
+            photo_dimensions: state::photo_dimensions::PhotoDimensions::new(),
+            photo_layouts: state::photo_layouts::PhotoLayouts::new(),
             git: state::git::Git::new(),
             shell_assets: state::shell_assets::ShellAssets::new(settings.asset_cache_limit_bytes()),
             size_update_task: None,
