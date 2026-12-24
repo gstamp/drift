@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.4.1 (2026-12-23)
+
+### Added
+
+#### view your photos as a timeline, with other files kept alongside
+
+Photos view lays image files out at their own shapes, grouped by month and day on their modified date, with folders and other files kept visible in a compact grid underneath. Pick it from the view selector, the View menu or "View as photos".
+
+### Fixed
+
+- Open in Terminal now opens Windows Terminal instead of doing nothing when another program named `wt.exe` is on PATH
+
+#### keep Photos view rows steady while photos load
+
+Photos view now reads image dimensions in the background and lays out only complete day groups, so rows no longer jump around as thumbnails arrive. The timeline layout is also cached between thumbnail redraws.
+
 ## 0.4.0 (2026-12-22)
 
 ### Added
