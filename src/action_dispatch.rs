@@ -4,6 +4,7 @@ use crate::listing_sort::group_label;
 impl Drift {
     #[allow(clippy::too_many_lines)]
     pub(super) fn run_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_filter_typing();
         let active = self.active;
         if self
             .panels

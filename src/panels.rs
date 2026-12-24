@@ -810,6 +810,7 @@ impl PanelView {
     }
 
     pub fn navigate(&mut self, store: &mut Store, key: &str) {
+        self.listing.filter_typing = false;
         self.listing.descendants = None;
         self.listing.pending_scope_selection = None;
         if !self.listing.filter_pinned {
@@ -838,6 +839,7 @@ impl PanelView {
 
     /// Open an explicit disk path (GoTo, search results, tests).
     pub fn navigate_path(&mut self, store: &mut Store, path: &Path) {
+        self.listing.filter_typing = false;
         self.listing.descendants = None;
         self.listing.pending_scope_selection = None;
         if !self.listing.filter_pinned {
@@ -869,6 +871,7 @@ impl PanelView {
         if idx >= self.history.entries.len() {
             return;
         }
+        self.listing.filter_typing = false;
         self.listing.descendants = None;
         self.listing.pending_scope_selection = None;
         if !self.listing.filter_pinned {

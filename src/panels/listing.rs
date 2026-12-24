@@ -13,6 +13,9 @@ pub struct Listing {
     pub show_filter: bool,
     pub file_filter: Entity<InputState>,
     pub file_query: String,
+    /// Type-to-filter was the last thing editing this query, rather than
+    /// navigating its results; Space extends the query instead of previewing.
+    pub filter_typing: bool,
     pub filter_pinned: bool,
     pub filter_reset_pending: bool,
     pub include_subfolders: bool,
@@ -30,6 +33,7 @@ impl Listing {
             show_filter: false,
             file_filter,
             file_query: String::new(),
+            filter_typing: false,
             filter_pinned: false,
             filter_reset_pending: false,
             include_subfolders: false,
