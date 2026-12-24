@@ -91,6 +91,19 @@ gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 lto = "thin"
 strip = "symbols"
 
+# Keep file/line information for Drift code in backtraces without emitting the
+# full type and variable debug info that makes debug links slow.
+# Cargo enables incremental compilation for dev by default; kept explicit so
+# local iteration stays on if profiles are ever reorganized.
+[profile.dev]
+incremental = true
+debug = "line-tables-only"
+
+# Dependencies don't need debug info during iteration. Skipping it speeds up
+# both the first build and every relink.
+[profile.dev.package."*"]
+debug = 0
+
 [profile.dev.package]
 gpui-pre = { opt-level = 3 }
 gpui-component = { opt-level = 3 }

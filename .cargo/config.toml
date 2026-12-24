@@ -2,8 +2,12 @@
 # VCRUNTIME140.dll from the Visual C++ Redistributable, which a clean Windows
 # install does not have, and the installer does not ship it, so Drift would
 # fail to start there.
+# Use the LLVM linker bundled with Rust instead of link.exe. It links the
+# debug binary noticeably faster and needs no extra tools installed.
 [target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
 rustflags = ["-C", "target-feature=+crt-static"]
 
 [target.aarch64-pc-windows-msvc]
+linker = "rust-lld"
 rustflags = ["-C", "target-feature=+crt-static"]
