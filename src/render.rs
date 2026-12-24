@@ -435,6 +435,10 @@ impl Render for Drift {
                     window.refresh();
                 }
             })
+            // Any click leaves filter typing, so Space previews what was clicked.
+            .capture_any_mouse_down(
+                cx.listener(|this, _: &MouseDownEvent, _, _| this.clear_filter_typing()),
+            )
             // Side buttons outside any panel (sidebar, title bar) step the
             // active panel's history. Panels handle their own first.
             .on_mouse_down(
@@ -767,6 +771,18 @@ impl Render for Drift {
             }))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 let key = e.keystroke.key.as_str();
+                let modifiers = e.keystroke.modifiers;
+                let printable = !modifiers.control
+                    && !modifiers.alt
+                    && !modifiers.platform
+                    && !modifiers.function
+                    && e.keystroke
+                        .key_char
+                        .as_deref()
+                        .is_some_and(|value| !value.chars().any(char::is_control));
+                if !printable && !(key == "backspace" && !modifiers.modified()) {
+                    this.clear_filter_typing();
+                }
                 if this.rename.inline.is_some() {
                     return;
                 }
@@ -1146,6 +1162,7 @@ impl Render for Drift {
                 }
                 let active = this.active;
                 if typing {
+                    this.clear_filter_typing();
                     if let Some(panel_id) = this.overlays.tab_switcher().filter(|panel_id| {
                         this.pickers
                             .tab_switcher
@@ -1334,6 +1351,7 @@ impl Render for Drift {
                     if let Some(panel) = this.panels.get_mut(&active) {
                         if !panel.listing.file_query.is_empty() {
                             panel.listing.file_query.pop();
+                            panel.listing.filter_typing = !panel.listing.file_query.is_empty();
                             let value = panel.listing.file_query.clone();
                             let input = panel.listing.file_filter.clone();
                             input.update(cx, |state, cx| state.set_value(value, window, cx));
@@ -1341,6 +1359,39 @@ impl Render for Drift {
                             return;
                         }
                     }
+                }
+                let plain_text = !e.keystroke.modifiers.control
+                    && !e.keystroke.modifiers.alt
+                    && !e.keystroke.modifiers.platform
+                    && !e.keystroke.modifiers.function;
+                let text_character = e
+                    .keystroke
+                    .key_char
+                    .as_deref()
+                    .filter(|value| !value.chars().any(char::is_control));
+                // While a type-to-filter query is still being typed, Space is
+                // a character in that query so names with spaces can be
+                // matched. Once the user navigates the results or clicks,
+                // Space previews.
+                if key == "space"
+                    && !e.keystroke.modifiers.modified()
+                    && this.settings.character_key_action
+                        == crate::config::CharacterKeyAction::TypeInFilter
+                {
+                    let active = this.active;
+                    if let Some(panel) = this.panels.get_mut(&active) {
+                        if panel.listing.filter_typing && !panel.listing.file_query.is_empty() {
+                            panel.listing.file_query.push(' ');
+                            let value = panel.listing.file_query.clone();
+                            let input = panel.listing.file_filter.clone();
+                            input.update(cx, |state, cx| state.set_value(value, window, cx));
+                            cx.notify();
+                            return;
+                        }
+                    }
+                }
+                if !(plain_text && text_character.is_some()) {
+                    this.clear_filter_typing();
                 }
                 let stroke = Drift::event_name(e);
                 let now = this.clock.now();
@@ -1385,6 +1436,7 @@ impl Render for Drift {
                                     let value =
                                         format!("{}{}", panel.listing.file_query, character);
                                     panel.listing.file_query = value.clone();
+                                    panel.listing.filter_typing = true;
                                     let input = panel.listing.file_filter.clone();
                                     input
                                         .update(cx, |state, cx| state.set_value(value, window, cx));

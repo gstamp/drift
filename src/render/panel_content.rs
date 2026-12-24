@@ -3962,14 +3962,16 @@ impl Drift {
                         }
                         // Stepping into the results hands the keyboard to the
                         // listing. With type-to-filter, letters keep extending
-                        // the query from there, while Space, Enter and the
-                        // arrows act on files. Clicking the box (or Ctrl+F)
-                        // resumes editing, e.g. to type a literal space.
+                        // the query from there, while Enter and the arrows act
+                        // on files. Space stays in the query while it is being
+                        // typed so names with spaces can be filtered, and
+                        // previews once navigation has moved into the results.
                         let hand_off =
                             |this: &mut Drift, window: &mut Window, cx: &mut Context<Drift>| {
                                 if this.settings.character_key_action
                                     == crate::config::CharacterKeyAction::TypeInFilter
                                 {
+                                    this.clear_filter_typing();
                                     window.focus(&this.chrome.focus_handle, cx);
                                 }
                             };

@@ -790,6 +790,13 @@ impl Drift {
         }
     }
 
+    /// Ends any type-to-filter typing session, so Space previews again.
+    pub(super) fn clear_filter_typing(&mut self) {
+        for panel in self.panels.values_mut() {
+            panel.listing.filter_typing = false;
+        }
+    }
+
     pub(super) fn panel_toggle_preview(&mut self, id: PanelId, cx: &mut Context<Self>) {
         if self
             .panels

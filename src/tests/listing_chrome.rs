@@ -712,6 +712,112 @@ fn type_to_filter_keeps_the_listing_focused_for_navigation(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn type_to_filter_accepts_spaces_until_results_navigation_hands_off_preview(
+    cx: &mut TestAppContext,
+) {
+    let _config = isolated_config("type-to-filter-space");
+    let dir = fixture_dir("type-to-filter-space");
+    std::fs::write(dir.join("my file.txt"), "a").unwrap();
+    std::fs::write(dir.join("myfile.txt"), "b").unwrap();
+    std::fs::write(dir.join("other.txt"), "c").unwrap();
+    let rows = fs::RealBackend::new().read_dir(&dir, crate::fs::ListingOptions::default());
+    let (window, view) = tab_test_window(cx, Box::new(fs::MockBackend::seeded(&dir, rows)));
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.panel_navigate_path(PanelId::from(0), &dir, cx);
+            this.panels
+                .get_mut(&PanelId::from(0))
+                .unwrap()
+                .selection
+                .clear();
+            window.focus(&this.chrome.focus_handle, cx);
+        });
+        window.render_frame(cx);
+        // While typing a filter, Space belongs to the query so names with
+        // spaces can be matched.
+        window.input("my", cx);
+        window.press("space", cx);
+        window.input("f", cx);
+        let visible: Vec<String> = view
+            .read(cx)
+            .panel_visible(PanelId::from(0))
+            .into_iter()
+            .map(|(_, entry)| entry.view.name.to_string())
+            .collect();
+        assert_eq!(visible, vec!["my file.txt"]);
+        assert_eq!(
+            view.read(cx).panels[&PanelId::from(0)].listing.file_query,
+            "my f"
+        );
+        assert_eq!(
+            view.read(cx).panels[&PanelId::from(0)]
+                .listing
+                .file_filter
+                .read(cx)
+                .value()
+                .as_ref(),
+            "my f"
+        );
+        assert!(view.read(cx).panels[&PanelId::from(0)].preview.is_none());
+        // Stepping into the results ends filter typing, so Space previews
+        // again without changing the query.
+        window.press("down", cx);
+        window.press("space", cx);
+        assert_eq!(
+            view.read(cx).panels[&PanelId::from(0)].listing.file_query,
+            "my f"
+        );
+        assert!(
+            view.read(cx).panels[&PanelId::from(0)].preview.is_some(),
+            "Space after navigating results should open the preview"
+        );
+    })
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui_kit::test]
+fn clicking_a_typed_filter_result_hands_space_back_to_preview(cx: &mut TestAppContext) {
+    let _config = isolated_config("type-to-filter-space-click");
+    let dir = fixture_dir("type-to-filter-space-click");
+    std::fs::write(dir.join("my file.txt"), "a").unwrap();
+    std::fs::write(dir.join("myfile.txt"), "b").unwrap();
+    let rows = fs::RealBackend::new().read_dir(&dir, crate::fs::ListingOptions::default());
+    let (window, view) = tab_test_window(cx, Box::new(fs::MockBackend::seeded(&dir, rows)));
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.panel_navigate_path(PanelId::from(0), &dir, cx);
+            this.panels
+                .get_mut(&PanelId::from(0))
+                .unwrap()
+                .selection
+                .clear();
+            window.focus(&this.chrome.focus_handle, cx);
+        });
+        window.render_frame(cx);
+        window.input("my", cx);
+        // Clicking a result ends filter typing, so Space previews instead of
+        // appending to the query.
+        let row = ["p0-row-0", "p0-row-1", "p0-row-2"]
+            .into_iter()
+            .find(|row| window.try_find(*row).is_some())
+            .expect("a filtered row should be visible");
+        window.click(row, cx);
+        window.press("space", cx);
+        assert_eq!(
+            view.read(cx).panels[&PanelId::from(0)].listing.file_query,
+            "my"
+        );
+        assert!(
+            view.read(cx).panels[&PanelId::from(0)].preview.is_some(),
+            "Space after clicking a result should open the preview"
+        );
+    })
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui_kit::test]
 fn focused_filter_box_opens_rows_and_releases_focus(cx: &mut TestAppContext) {
     let _config = isolated_config("focused-filter-escape");
     let dir = fixture_dir("focused-filter-escape");
