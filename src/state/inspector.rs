@@ -3,12 +3,18 @@
 
 use crate::panels::PanelId;
 use crate::ImageMinimapBounds;
+use gpui_kit::base::text::TextViewState;
 use gpui_kit::component::input::InputState;
-use gpui_kit::{Entity, ScrollHandle};
+use gpui_kit::{Entity, ScrollHandle, SharedString};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+
+pub(crate) struct MarkdownPreviewState {
+    pub(crate) source: SharedString,
+    pub(crate) state: Entity<TextViewState>,
+}
 
 pub(crate) struct Inspector {
     pub(crate) filter_inputs: HashMap<PanelId, Entity<InputState>>,
@@ -23,6 +29,7 @@ pub(crate) struct Inspector {
     pub(crate) image_scrolls: HashMap<PanelId, ScrollHandle>,
     pub(crate) image_minimap_drag: Option<PanelId>,
     pub(crate) image_minimap_bounds: Rc<RefCell<HashMap<PanelId, ImageMinimapBounds>>>,
+    pub(crate) markdown_views: HashMap<PanelId, MarkdownPreviewState>,
 }
 
 impl Inspector {
@@ -38,6 +45,7 @@ impl Inspector {
             image_scrolls: HashMap::new(),
             image_minimap_drag: None,
             image_minimap_bounds: Rc::new(RefCell::new(HashMap::new())),
+            markdown_views: HashMap::new(),
         }
     }
 }

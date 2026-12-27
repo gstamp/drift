@@ -287,6 +287,9 @@ impl Render for Drift {
             .image_minimap_bounds
             .borrow_mut()
             .retain(|panel, _| visible_panel_ids.contains(panel));
+        self.inspector_state
+            .markdown_views
+            .retain(|panel, _| visible_panel_ids.contains(panel));
         if self.size_update_task.is_none() {
             self.size_update_task = Some(cx.spawn(async move |this, cx| loop {
                 cx.background_executor()
