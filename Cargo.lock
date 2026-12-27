@@ -1604,6 +1604,7 @@ name = "drift"
 version = "0.4.1"
 dependencies = [
  "base64 0.22.1",
+ "data-url",
  "drift-core",
  "embed-resource",
  "gix",

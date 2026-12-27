@@ -297,7 +297,133 @@ fn reading_controls_follow_text_and_code_previews_only() {
     // never read as text even when its name ends like one.
     assert!(!has_text_controls("three-pages.pdf", false));
     assert!(!has_text_controls("report.docx", false));
+    assert!(!has_text_controls("notes.md", false));
     assert!(!has_text_controls("notes.txt", true));
+}
+
+#[gpui_kit::test]
+fn markdown_preview_renders_formatted_content(cx: &mut TestAppContext) {
+    use std::time::{Duration, Instant};
+
+    let _config = isolated_config("markdown-render");
+    let root = fixture_dir("markdown-render");
+    std::fs::write(
+        root.join("README.md"),
+        "# Heading\n\n- **Bold** item\n\n`inline code`\n",
+    )
+    .unwrap();
+    let rows = fs::RealBackend::new().read_dir(&root, crate::fs::ListingOptions::default());
+    let (window, view) =
+        tab_test_window(cx, Box::new(fs::MockBackend::seeded(&root, rows.clone())));
+    let key = crate::preview::PreviewKey {
+        source: crate::preview::PreviewSource::Filesystem(root.join("README.md")),
+        image_target: None,
+    };
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.panel_navigate_path(PanelId::from(0), &root, cx);
+            this.datasets
+                .insert(root.to_string_lossy().into_owned(), rows);
+            let index = this
+                .panel_entries(PanelId::from(0))
+                .iter()
+                .position(|entry| entry.view.name.as_ref() == "README.md")
+                .expect("fixture has README.md");
+            this.panels.get_mut(&PanelId::from(0)).unwrap().preview = Some(index);
+            this.preview_pane_el(
+                PanelId::from(0),
+                320.0,
+                None,
+                crate::preview::ImageTarget::from_bounds(320.0, 400.0, 1.0),
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    let source = key.source.clone();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let loaded = loop {
+        let loaded = view.update(cx, |this, _| {
+            this.poll_backend();
+            this.previews.cache.iter().any(|(cached, result)| {
+                cached.source == source && matches!(result, Ok(content) if content.is_markdown)
+            })
+        });
+        if loaded || Instant::now() > deadline {
+            break loaded;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    if !loaded {
+        let state = view.update(cx, |this, _| {
+            format!(
+                "pending: {:?}, cache: {:?}",
+                this.previews.worker.pending_keys().collect::<Vec<_>>(),
+                this.previews
+                    .cache
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.as_ref().map(|c| c.label.clone())))
+                    .collect::<Vec<_>>()
+            )
+        });
+        panic!("the markdown preview should load into the cache; {state}");
+    }
+
+    view.update(cx, |this, _| {
+        let content = this
+            .previews
+            .cache
+            .iter()
+            .find(|(cached, _)| cached.source == source)
+            .and_then(|(_, result)| result.as_ref().ok())
+            .unwrap();
+        assert_eq!(content.label, "Markdown");
+        assert!(!content.is_code);
+        assert!(content.text.starts_with("# Heading"));
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("p0-markdown-preview-body").is_some(),
+            "markdown preview body should render"
+        );
+        assert!(
+            window.try_find("p0-inspector-inspector.filter").is_none(),
+            "rendered markdown should not show raw text reading controls"
+        );
+    })
+    .unwrap();
+    let rendered = view.read_with(cx, |this, cx| {
+        let markdown = this
+            .inspector_state
+            .markdown_views
+            .get(&PanelId::from(0))
+            .expect("markdown preview state exists");
+        markdown.state.read(cx).rendered_text().as_str().to_string()
+    });
+    assert!(rendered.contains("Heading"), "rendered text: {rendered:?}");
+    assert!(
+        rendered.contains("Bold item"),
+        "rendered text: {rendered:?}"
+    );
+    assert!(!rendered.contains("# Heading"));
+    assert!(!rendered.contains("**Bold**"));
+    view.update(cx, |this, cx| {
+        let panel = PanelId::from(0);
+        let first = this.markdown_preview_state(panel, &SharedString::from("# First\n"), cx);
+        let same = this.markdown_preview_state(panel, &SharedString::from("# First\n"), cx);
+        assert_eq!(first.entity_id(), same.entity_id());
+        let second = this.markdown_preview_state(panel, &SharedString::from("# Second\n"), cx);
+        assert_ne!(
+            first.entity_id(),
+            second.entity_id(),
+            "a new markdown file must not reuse the previous parsed state"
+        );
+    });
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[gpui_kit::test]

@@ -140,8 +140,9 @@ pub struct PreviewKey {
 #[derive(Clone, Debug)]
 pub struct PreviewContent {
     pub label: String,
-    pub text: String,
+    pub text: gpui_kit::SharedString,
     pub is_code: bool,
+    pub is_markdown: bool,
     pub syntax_lines: Option<Vec<Vec<crate::syntax_highlight::TokenSpan>>>,
     pub truncated: bool,
     pub image: Option<Arc<Image>>,
@@ -202,7 +203,7 @@ fn load_for_request(
                 })
             } else {
                 match classify(name) {
-                    Some(FileType::Text | FileType::Code(_)) => {
+                    Some(FileType::Text | FileType::Markdown | FileType::Code(_)) => {
                         crate::portable_devices::read_preview_bytes(
                             devices,
                             target,
@@ -231,8 +232,9 @@ pub fn supports(name: &str) -> bool {
 
 /// Whether the inspector reads this name directly as text, which is what
 /// carries its reading controls — wrap, whitespace, line numbers, and filter.
-/// Document pages, file icons, and images have no text surface, so they get no
-/// reading controls even when a document falls back to extracted text.
+/// Markdown previews render formatted content, and document pages, file icons
+/// and images have no text surface, so they get no reading controls even when
+/// a document falls back to extracted text.
 pub fn supports_text(name: &str) -> bool {
     matches!(classify(name), Some(FileType::Text | FileType::Code(_)))
 }
@@ -330,8 +332,9 @@ fn load_sized_image_preview_from_reader<R: BufRead + Seek>(
 
     Ok(PreviewContent {
         label: "Image preview".to_string(),
-        text: String::new(),
+        text: gpui_kit::SharedString::default(),
         is_code: false,
+        is_markdown: false,
         syntax_lines: None,
         truncated: false,
         image: Some(Arc::new(Image::from_bytes(
@@ -369,6 +372,7 @@ fn load_preview(path: &Path, name: &str) -> Result<PreviewContent, PreviewError>
     }
     match file_type {
         Some(FileType::Text) => load_text(path, None, "Text document"),
+        Some(FileType::Markdown) => load_markdown(path),
         Some(FileType::Code(language)) => {
             load_text(path, Some(language), &format!("Source code · {language}"))
         }
@@ -491,6 +495,7 @@ fn load_portable_preview(
 
     match classify(name) {
         Some(FileType::Text) => load_text_bytes(bytes, truncated, None, "Text document"),
+        Some(FileType::Markdown) => load_markdown_bytes(bytes, truncated),
         Some(FileType::Code(language)) => load_text_bytes(
             bytes,
             truncated,
@@ -547,8 +552,9 @@ fn load_archive_member_preview(
             .map(|image| image::GenericImageView::dimensions(&image));
         return Ok(PreviewContent {
             label: "Image preview".to_string(),
-            text: String::new(),
+            text: gpui_kit::SharedString::default(),
             is_code: false,
+            is_markdown: false,
             syntax_lines: None,
             truncated: false,
             image: Some(Arc::new(Image::from_bytes(format, bytes))),
@@ -556,7 +562,7 @@ fn load_archive_member_preview(
         });
     }
     match classify(name) {
-        Some(FileType::Text | FileType::Code(_)) => {
+        Some(FileType::Text | FileType::Markdown | FileType::Code(_)) => {
             let (bytes, truncated) = crate::archives::read_bytes(path, MAX_TEXT_BYTES)?;
             load_portable_preview(name, &bytes, truncated, None)
         }
@@ -632,8 +638,9 @@ fn load_archive_summary(path: &Path) -> Result<PreviewContent, PreviewError> {
     }
     Ok(PreviewContent {
         label: "Zip archive".to_string(),
-        text,
+        text: text.into(),
         is_code: false,
+        is_markdown: false,
         syntax_lines: None,
         truncated: false,
         image: None,
@@ -644,6 +651,7 @@ fn load_archive_summary(path: &Path) -> Result<PreviewContent, PreviewError> {
 #[derive(Clone, Copy)]
 enum FileType {
     Text,
+    Markdown,
     Code(&'static str),
     Pdf,
     Docx,
@@ -686,7 +694,7 @@ fn classify(name: &str) -> Option<FileType> {
         "txt" | "text" | "log" | "out" | "err" | "rst" | "tex" | "adoc" | "rtf" | "bib" => {
             FileType::Text
         }
-        "md" | "markdown" => FileType::Code("Markdown"),
+        "md" | "markdown" => FileType::Markdown,
         "rs" => FileType::Code("Rust"),
         "toml" => FileType::Code("TOML"),
         "json" | "jsonc" | "json5" | "jsonl" | "ndjson" => FileType::Code("JSON"),
@@ -768,12 +776,33 @@ fn load_text_bytes(
     syntax_language: Option<&'static str>,
     label: &str,
 ) -> Result<PreviewContent, PreviewError> {
+    let text = decode_text_bytes(bytes)?;
+    let format = syntax_language.map_or(TextFormat::Plain, TextFormat::Code);
+    Ok(make_content(label, text, format, file_truncated))
+}
+
+fn load_markdown(path: &Path) -> Result<PreviewContent, PreviewError> {
+    let (bytes, file_truncated) = read_limited(path, MAX_TEXT_BYTES)
+        .map_err(|error| format!("Could not read this file: {error}"))?;
+    load_markdown_bytes(&bytes, file_truncated)
+}
+
+fn load_markdown_bytes(bytes: &[u8], file_truncated: bool) -> Result<PreviewContent, PreviewError> {
+    let text = decode_text_bytes(bytes)?;
+    Ok(make_content(
+        "Markdown",
+        text,
+        TextFormat::Markdown,
+        file_truncated,
+    ))
+}
+
+fn decode_text_bytes(bytes: &[u8]) -> Result<String, PreviewError> {
     let utf16 = bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]);
     if !utf16 && bytes.contains(&0) {
         return Err("This file contains binary data and cannot be shown as text.".into());
     }
-    let text = decode_text(bytes);
-    Ok(make_content(label, text, syntax_language, file_truncated))
+    Ok(decode_text(bytes))
 }
 
 /// A rendered first page from the shell, when a provider is registered for
@@ -806,8 +835,9 @@ fn shell_image_content_with_dimensions(
 ) -> PreviewContent {
     PreviewContent {
         label: label.to_string(),
-        text: String::new(),
+        text: gpui_kit::SharedString::default(),
         is_code: false,
+        is_markdown: false,
         syntax_lines: None,
         truncated: false,
         image: Some(Arc::new(Image::from_bytes(ImageFormat::Png, image.png))),
@@ -860,7 +890,7 @@ fn load_docx_text(path: &Path) -> Result<PreviewContent, PreviewError> {
     Ok(make_content(
         "Word document · extracted text",
         text,
-        None,
+        TextFormat::Plain,
         file_truncated,
     ))
 }
@@ -906,7 +936,7 @@ fn load_pdf_text(path: &Path) -> Result<PreviewContent, PreviewError> {
             Ok(make_content(
                 &format!("PDF · page {page_number} of {} · text preview", pages.len()),
                 text,
-                None,
+                TextFormat::Plain,
                 output_truncated,
             ))
         },
@@ -996,10 +1026,17 @@ fn decode_utf16(bytes: &[u8], little_endian: bool) -> String {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+enum TextFormat {
+    Plain,
+    Code(&'static str),
+    Markdown,
+}
+
 fn make_content(
     label: &str,
     text: String,
-    syntax_language: Option<&'static str>,
+    format: TextFormat,
     mut truncated: bool,
 ) -> PreviewContent {
     let mut output = String::with_capacity(text.len().min(MAX_PREVIEW_CHARS));
@@ -1035,13 +1072,21 @@ fn make_content(
         output.push_str("\n\n… Preview limited to keep large files responsive.");
     }
 
-    let syntax_lines =
-        syntax_language.map(|language| crate::syntax_highlight::highlight_text(&output, language));
+    let (syntax_lines, is_code, is_markdown) = match format {
+        TextFormat::Plain => (None, false, false),
+        TextFormat::Code(language) => (
+            Some(crate::syntax_highlight::highlight_text(&output, language)),
+            true,
+            false,
+        ),
+        TextFormat::Markdown => (None, false, true),
+    };
 
     PreviewContent {
         label: label.to_string(),
-        text: output,
-        is_code: syntax_language.is_some(),
+        text: output.into(),
+        is_code,
+        is_markdown,
         syntax_lines,
         truncated,
         image: None,
@@ -1309,20 +1354,48 @@ mod tests {
             assert!(!supports_text(name), "{name} shows a page, not text");
         }
 
-        for name in [
-            "notes.txt",
-            "readme.md",
-            "main.rs",
-            "legacy.rtf",
-            "extra.lua",
-        ] {
+        for name in ["notes.txt", "main.rs", "legacy.rtf", "extra.lua"] {
             assert!(supports_text(name), "{name} should preview as text");
         }
 
+        assert!(supports("readme.md"));
+        assert!(
+            !supports_text("readme.md"),
+            "markdown renders formatted content instead of raw text controls"
+        );
+        assert!(matches!(classify("readme.md"), Some(FileType::Markdown)));
         assert!(matches!(classify("legacy.rtf"), Some(FileType::Text)));
         assert!(matches!(classify("ledger.xlsx"), Some(FileType::Document)));
         assert!(!supports("archive.zip"));
         assert!(!supports_text("photo.png"));
+    }
+
+    #[test]
+    fn markdown_preview_keeps_source_for_rendered_markdown() {
+        let path = temp_path("md");
+        std::fs::write(
+            &path,
+            "# Title\n\nSome **bold** text.\n\n- one\n- two\n\n```rust\nfn main() {}\n```\n",
+        )
+        .unwrap();
+        let content = load_preview(&path, "README.md").unwrap();
+        assert!(content.is_markdown);
+        assert!(!content.is_code);
+        assert!(content.syntax_lines.is_none());
+        assert_eq!(content.label, "Markdown");
+        assert!(content.text.contains("# Title"));
+        assert!(content.text.contains("**bold**"));
+        let cloned = content.clone();
+        assert_eq!(
+            cloned.text.as_ptr(),
+            content.text.as_ptr(),
+            "cached preview clones share their text without copying"
+        );
+
+        let portable =
+            load_portable_preview("notes.markdown", b"## Heading\n", false, None).unwrap();
+        assert!(portable.is_markdown);
+        assert_eq!(portable.text, "## Heading");
     }
 
     #[test]

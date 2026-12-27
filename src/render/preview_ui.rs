@@ -1,11 +1,35 @@
 use super::file_details::file_details_el;
 use super::preview_content::{
     git_diff_paths_match, git_project_diff_file_el, preview_bitmap_el, preview_document_el,
-    ProjectDiffFileRow,
+    preview_markdown_el, ProjectDiffFileRow,
 };
 use super::*;
 
 impl Drift {
+    pub(crate) fn markdown_preview_state(
+        &mut self,
+        id: PanelId,
+        source: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> Entity<gpui_kit::base::text::TextViewState> {
+        if let Some(existing) = self.inspector_state.markdown_views.get(&id) {
+            if existing.source == *source {
+                return existing.state.clone();
+            }
+        }
+        let text = source.clone();
+        let state =
+            cx.new(move |cx| gpui_kit::base::text::TextViewState::markdown(text.as_ref(), cx));
+        self.inspector_state.markdown_views.insert(
+            id,
+            state::inspector::MarkdownPreviewState {
+                source: source.clone(),
+                state: state.clone(),
+            },
+        );
+        state
+    }
+
     pub(super) fn git_diff_scroll_handle(&mut self, id: PanelId, root: &Path) -> ScrollHandle {
         let root = root.to_path_buf();
         if self
@@ -1269,6 +1293,21 @@ impl Drift {
                             content.image_size,
                             palette,
                         ),
+                        None if content.is_markdown => {
+                            let markdown_state = self.markdown_preview_state(id, &content.text, cx);
+                            preview_markdown_el(
+                                id,
+                                content,
+                                markdown_state,
+                                &inspector_text_font,
+                                &inspector_code_font,
+                                self.settings.reverse_scroll_direction,
+                                full.as_ref()
+                                    .filter(|path| !archives::is_member(path))
+                                    .and_then(|path| path.parent().map(Path::to_path_buf)),
+                                palette,
+                            )
+                        }
                         None => preview_document_el(
                             id,
                             content,

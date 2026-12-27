@@ -1,4 +1,6 @@
 use super::*;
+use gpui_kit::base::text::{TextView as BaseTextView, TextViewStyle as BaseTextViewStyle};
+use std::cell::RefCell;
 use std::ops::Range;
 
 pub(super) fn preview_bitmap_el(
@@ -209,6 +211,300 @@ fn syntax_token_color(kind: syntax_highlight::TokenKind, palette: config::Resolv
         (syntax_highlight::TokenKind::Removed, true) => rgb(0xcf222e),
         (syntax_highlight::TokenKind::Removed, false) => rgb(0xff7b72),
     }
+}
+
+fn markdown_text_view_style(
+    code_font_family: &str,
+    palette: config::Resolved,
+) -> BaseTextViewStyle {
+    let radius = px(6.0);
+    let rounded = || {
+        let mut style = StyleRefinement::default();
+        style.corner_radii.top_left = Some(radius.into());
+        style.corner_radii.top_right = Some(radius.into());
+        style.corner_radii.bottom_left = Some(radius.into());
+        style.corner_radii.bottom_right = Some(radius.into());
+        style
+    };
+    let code_block = rounded()
+        .p_3()
+        .font_family(SharedString::from(code_font_family.to_string()))
+        .text_size(rems(0.8125));
+    let mut table = rounded();
+    // Wide tables scroll sideways instead of squeezing columns into narrow strips.
+    table.overflow.x = Some(Overflow::Scroll);
+    let table_head = StyleRefinement::default()
+        .bg(bg_hover(palette))
+        .text_color(text_main(palette));
+    let accent_color: Hsla = accent(palette).into();
+    let code_background: Hsla = bg_hover(palette).into();
+    BaseTextViewStyle::default()
+        .with_foreground(text_main(palette).into())
+        .with_muted_foreground(text_dim(palette).into())
+        .with_link(accent_color)
+        .with_selection(accent_color.opacity(0.3))
+        .with_code_background(code_background)
+        .with_border(border_c(palette).into())
+        .with_paragraph_gap(rems(0.75))
+        .with_heading(|level| {
+            let size = match level {
+                1 => 1.75,
+                2 => 1.40,
+                3 => 1.20,
+                4 => 1.05,
+                5 => 0.95,
+                _ => 0.875,
+            };
+            StyleRefinement::default().text_size(rems(size))
+        })
+        .with_code_block(code_block)
+        .with_table(table)
+        .with_table_head(table_head)
+        .with_inline_code(HighlightStyle {
+            background_color: Some(code_background),
+            ..Default::default()
+        })
+        .with_dark(bg_main(palette).r < 0.5)
+}
+
+fn url_scheme(value: &str) -> Option<&str> {
+    let colon = value.find(':')?;
+    let scheme = &value[..colon];
+    let mut chars = scheme.chars();
+    let first = chars.next()?;
+    if !first.is_ascii_alphabetic()
+        || !chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'))
+    {
+        return None;
+    }
+    // A single letter before a colon is a Windows drive, not a URL scheme.
+    (scheme.len() > 1).then_some(scheme)
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut cursor = 0;
+    while cursor < bytes.len() {
+        if bytes[cursor] == b'%' && cursor + 2 < bytes.len() {
+            let high = (bytes[cursor + 1] as char).to_digit(16);
+            let low = (bytes[cursor + 2] as char).to_digit(16);
+            if let (Some(high), Some(low)) = (high, low) {
+                decoded.push((high * 16 + low) as u8);
+                cursor += 3;
+                continue;
+            }
+        }
+        decoded.push(bytes[cursor]);
+        cursor += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+fn has_scheme(value: &str, expected: &str) -> bool {
+    url_scheme(value).is_some_and(|scheme| scheme.eq_ignore_ascii_case(expected))
+}
+
+fn without_query_or_fragment(value: &str) -> &str {
+    value.split(['#', '?']).next().unwrap_or(value)
+}
+
+fn file_url_path(raw: &str) -> Option<PathBuf> {
+    if !has_scheme(raw, "file") {
+        return None;
+    }
+    let path = if let Some(after) = raw[5..].strip_prefix("///") {
+        percent_decode(without_query_or_fragment(after))
+    } else if let Some(after) = raw[5..].strip_prefix("//") {
+        let decoded = percent_decode(without_query_or_fragment(after));
+        let lower = decoded.to_ascii_lowercase();
+        if lower.starts_with("localhost/") {
+            decoded["localhost/".len()..].to_string()
+        } else if is_drive_path(&decoded) {
+            decoded
+        } else {
+            format!(r"\\{}", decoded.replace('/', r"\"))
+        }
+    } else {
+        let after = raw[5..].strip_prefix('/').unwrap_or(&raw[5..]);
+        percent_decode(without_query_or_fragment(after))
+    };
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
+fn is_drive_path(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\')
+}
+
+fn local_markdown_path(raw: &str, base_dir: Option<&Path>) -> Option<PathBuf> {
+    let raw = raw.trim();
+    if has_scheme(raw, "file") {
+        return file_url_path(raw);
+    }
+    if url_scheme(raw).is_some() {
+        return None;
+    }
+    // A protocol-relative URL is remote, not a local UNC share.
+    if raw.starts_with("//") {
+        return None;
+    }
+    // A fragment or query does not belong to the file name.
+    let raw = without_query_or_fragment(raw);
+    if raw.is_empty() {
+        return None;
+    }
+    let decoded = percent_decode(raw);
+    if decoded.starts_with("//") {
+        return None;
+    }
+    let path = PathBuf::from(&decoded);
+    if path.is_absolute() || decoded.starts_with("\\\\") {
+        return Some(path);
+    }
+    base_dir.map(|directory| directory.join(path))
+}
+
+thread_local! {
+    static MARKDOWN_DATA_IMAGES: RefCell<Vec<(String, Arc<Image>)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn markdown_data_url_image(url: &str) -> Option<Arc<Image>> {
+    if let Some(cached) = MARKDOWN_DATA_IMAGES.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .find(|(cached_url, _)| cached_url == url)
+            .map(|(_, image)| image.clone())
+    }) {
+        return Some(cached);
+    }
+    let data = data_url::DataUrl::process(url).ok()?;
+    let mime = data.mime_type();
+    let format = ImageFormat::from_mime_type(&format!("{}/{}", mime.type_, mime.subtype))?;
+    let (bytes, _) = data.decode_to_vec().ok()?;
+    let image = Arc::new(Image::from_bytes(format, bytes));
+    MARKDOWN_DATA_IMAGES.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= 8 {
+            cache.remove(0);
+        }
+        cache.push((url.to_string(), image.clone()));
+    });
+    Some(image)
+}
+
+fn resolve_markdown_image(uri: &SharedUri, base_dir: Option<&Path>) -> ImageSource {
+    let raw = uri.as_ref();
+    if has_scheme(raw, "data") {
+        return markdown_data_url_image(raw).map_or_else(
+            || SharedUri::from(raw.to_string()).into(),
+            ImageSource::Image,
+        );
+    }
+    if raw.starts_with("//") {
+        return SharedUri::from(format!("https:{raw}")).into();
+    }
+    if let Some(path) = local_markdown_path(raw, base_dir) {
+        return ImageSource::from(path);
+    }
+    SharedUri::from(raw.to_string()).into()
+}
+
+fn open_markdown_link(url: &SharedString, base_dir: Option<&Path>, cx: &mut App) {
+    let raw = url.as_ref().trim();
+    if raw.is_empty() || raw.starts_with('#') {
+        return;
+    }
+    if raw.starts_with("//") {
+        cx.open_url(&format!("https:{raw}"));
+        return;
+    }
+    match url_scheme(raw) {
+        Some(scheme) if scheme.eq_ignore_ascii_case("file") => {
+            if let Some(path) = local_markdown_path(raw, base_dir) {
+                let _ = fs::open_with_default_app(&path);
+            }
+        }
+        Some(_) => cx.open_url(raw),
+        None => {
+            if let Some(path) = local_markdown_path(raw, base_dir) {
+                let _ = fs::open_with_default_app(&path);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn preview_markdown_el(
+    id: PanelId,
+    content: preview::PreviewContent,
+    state: Entity<gpui_kit::base::text::TextViewState>,
+    text_font_family: &str,
+    code_font_family: &str,
+    reverse_scroll_direction: bool,
+    base_dir: Option<PathBuf>,
+    palette: config::Resolved,
+) -> AnyElement {
+    let label = if content.truncated {
+        format!("{} · limited preview", content.label)
+    } else {
+        content.label.clone()
+    };
+    let style = markdown_text_view_style(code_font_family, palette);
+    let image_base_dir = base_dir.clone();
+    let link_base_dir = base_dir;
+    let markdown_view = BaseTextView::new(&state)
+        .style(style)
+        .selectable(true)
+        .image_source(move |uri| resolve_markdown_image(uri, image_base_dir.as_deref()))
+        .on_link_click(move |url, _, _, cx| {
+            open_markdown_link(url, link_base_dir.as_deref(), cx);
+        });
+
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h(px(0.0))
+        .gap_1()
+        .child(
+            div()
+                .px_1()
+                .pb_1()
+                .text_xs()
+                .text_color(text_faint(palette))
+                .child(label),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("p{id}-markdown-scroll")))
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.0))
+                .drift_overflow_y_scrollbar(reverse_scroll_direction)
+                .id(SharedString::from(format!("p{id}-markdown-scroll-area")))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("p{id}-markdown-preview-body")))
+                        .test_support()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .px_3()
+                        .py_2()
+                        .text_sm()
+                        .text_color(text_main(palette))
+                        .when(text_font_family != "system", |element| {
+                            element.font_family(text_font_family.to_string())
+                        })
+                        .child(markdown_view),
+                ),
+        )
+        .into_any_element()
 }
 
 // Preview typography and filtering are independent document-rendering controls.
@@ -639,6 +935,110 @@ pub(super) fn git_project_diff_file_el(
         }
     }
     card.into_any_element()
+}
+
+#[cfg(test)]
+mod markdown_tests {
+    use super::{
+        local_markdown_path, markdown_data_url_image, percent_decode, resolve_markdown_image,
+        url_scheme,
+    };
+    use gpui_kit::{ImageSource, SharedUri};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn percent_decodes_local_markdown_paths() {
+        assert_eq!(percent_decode("my%20image%E2%9C%93.png"), "my image✓.png");
+        assert_eq!(percent_decode("100%25.png"), "100%.png");
+        assert_eq!(percent_decode("broken%zz.png"), "broken%zz.png");
+    }
+
+    #[test]
+    fn local_paths_resolve_against_the_markdown_folder() {
+        let base = Path::new("C:/docs");
+        assert_eq!(
+            local_markdown_path("images/pic.png", Some(base)),
+            Some(PathBuf::from("C:/docs/images/pic.png"))
+        );
+        assert_eq!(
+            local_markdown_path("images/my%20pic.png#frag", Some(base)),
+            Some(PathBuf::from("C:/docs/images/my pic.png"))
+        );
+        assert_eq!(
+            local_markdown_path("file:///C:/docs/pic.png", Some(base)),
+            Some(PathBuf::from("C:/docs/pic.png"))
+        );
+        assert_eq!(
+            local_markdown_path("FILE:///C:/docs/pic.png#frag?query", Some(base)),
+            Some(PathBuf::from("C:/docs/pic.png"))
+        );
+        assert_eq!(
+            local_markdown_path("file://server/share/pic.png", Some(base)),
+            Some(PathBuf::from(r"\\server\share\pic.png"))
+        );
+        assert_eq!(
+            local_markdown_path("file://localhost/C:/docs/pic.png", Some(base)),
+            Some(PathBuf::from("C:/docs/pic.png"))
+        );
+        assert_eq!(
+            local_markdown_path("file://C:/docs/pic.png", Some(base)),
+            Some(PathBuf::from("C:/docs/pic.png"))
+        );
+        assert_eq!(
+            local_markdown_path("https://example.com/pic.png", Some(base)),
+            None
+        );
+        assert_eq!(
+            local_markdown_path("//cdn.example.com/pic.png", Some(base)),
+            None
+        );
+        assert_eq!(
+            local_markdown_path(r"\\server\share\pic.png", None),
+            Some(PathBuf::from(r"\\server\share\pic.png"))
+        );
+        assert_eq!(local_markdown_path("images/pic.png", None), None);
+    }
+
+    #[test]
+    fn url_schemes_ignore_windows_drive_letters() {
+        assert_eq!(url_scheme("https://example.com"), Some("https"));
+        assert_eq!(url_scheme("mailto:a@b.c"), Some("mailto"));
+        assert_eq!(url_scheme("C:/docs/readme.md"), None);
+        assert_eq!(url_scheme("/relative/path"), None);
+    }
+
+    #[test]
+    fn data_urls_and_local_images_use_image_sources() {
+        let embedded = SharedUri::from(
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z0ZkAAAAASUVORK5CYII=",
+        );
+        let first = markdown_data_url_image(embedded.as_ref()).unwrap();
+        let second = markdown_data_url_image(embedded.as_ref()).unwrap();
+        assert!(
+            std::sync::Arc::ptr_eq(&first, &second),
+            "data URL images decode once and reuse the cached image"
+        );
+        assert!(markdown_data_url_image("DATA:image/png;base64,iVBORw0KGgo=").is_some());
+        assert!(matches!(
+            resolve_markdown_image(&embedded, None),
+            ImageSource::Image(_)
+        ));
+        let local = SharedUri::from("images/pic.png");
+        assert!(matches!(
+            resolve_markdown_image(&local, Some(Path::new("C:/docs"))),
+            ImageSource::Resource(_)
+        ));
+        let remote = SharedUri::from("https://example.com/pic.png");
+        assert!(matches!(
+            resolve_markdown_image(&remote, Some(Path::new("C:/docs"))),
+            ImageSource::Resource(_)
+        ));
+        let protocol_relative = SharedUri::from("//cdn.example.com/pic.png");
+        assert!(matches!(
+            resolve_markdown_image(&protocol_relative, Some(Path::new("C:/docs"))),
+            ImageSource::Resource(_)
+        ));
+    }
 }
 
 #[cfg(test)]
